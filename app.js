@@ -510,7 +510,7 @@ let RD = { key: '', data: null, loading: false };
 async function loadRange(force) {
   const ms = periodMonths(), key = ms.join(','); if (RD.loading === key || (!force && RD.key === key && RD.data)) return;
   RD = { key, data: null, loading: key }; render();
-  const C = ['alloc', 'att', 'ot', 'delay', 'issue', 'audit', 'shiftlog', 'lead', 'changelog', 'flog', 'occ', 'req', 'ack', 'efile'], D = Object.fromEntries(C.map(c => [c, []]));
+  const C = ['alloc', 'att', 'ot', 'delay', 'issue', 'audit', 'shiftlog', 'lead', 'changelog', 'flog', 'occ', 'req', 'ack', 'efile', 'scan'], D = Object.fromEntries(C.map(c => [c, []]));
   await Promise.all(ms.flatMap(m => C.map(c => Store.queryOnce(c, 'month', m).then(r => D[c].push(...r)))));
   // allocations saved before 21DEC26 have no month field: read those days one by one
   const legacy = ms.filter(m => m <= '2026-12'), have = new Set(D.alloc.map(a => `${a.date}-${a.func}-${a.shift}`)), jobs = [];
@@ -2123,7 +2123,7 @@ document.addEventListener('click', ev => {
   const el = document.getElementById('st-' + a.dataset.k); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
 });
 /* ---------- full backup (admin, any version) and change-log archive ---------- */
-const BK_COLLS = ['settings', 'dir', 'users', 'roster', 'training', 'adj', 'dfs', 'alloc', 'shiftlog', 'delay', 'ot', 'att', 'audit', 'issue', 'lead', 'prac', 'pwreq', 'req', 'flog', 'occ', 'ack', 'efile', 'fic', 'lcrep', 'changelog'];
+const BK_COLLS = ['settings', 'dir', 'users', 'roster', 'training', 'adj', 'dfs', 'alloc', 'shiftlog', 'delay', 'ot', 'att', 'audit', 'issue', 'lead', 'prac', 'pwreq', 'req', 'flog', 'occ', 'ack', 'efile', 'fic', 'lcrep', 'scan', 'changelog'];
 const LOG_KEEP = 3; // months of change log kept in the database
 async function allDocs(coll) {
   if (!Store.db) { const d = Store.local(); return Object.keys(d).filter(k => k.startsWith(coll + '/') && k.split('/').length === 2).map(k => ({ id: k.split('/')[1], data: d[k] })); }
@@ -2189,7 +2189,7 @@ function mrepData(D) {
   const attBy = {}; D.att.forEach(a => { const k = a.func + '|' + a.status; const r = attBy[k] = attBy[k] || { func: a.func, status: a.status, n: 0 }; r.n++; });
   const perMonth = ms.map(m => { const dm = dl.filter(x => String(x.date || '').startsWith(m)); return { m, delays: dm.length, mins: dm.reduce((s, x) => s + x.mins, 0), chg: dm.filter(x => x.chg).length, chgM: dm.filter(x => x.chg).reduce((s, x) => s + x.mins, 0), otH: +otH(D.ot.filter(o => String(o.date || '').startsWith(m)).reduce((s, o) => s + (+o.mins || 0), 0)), absent: D.att.filter(a => String(a.date || '').startsWith(m) && ['NO SHOW', 'SICK LEAVE', 'SICK ON DUTY'].includes(a.status)).length, issues: D.issue.filter(i => String(i.date || '').startsWith(m)).length }; });
   const logs = D.shiftlog, ho = logs.filter(l => l.handover && l.handover.done).length;
-  const q = { lcMiss: dl.filter(x => x.lcMiss).length, ficMiss: dl.filter(x => x.ficMiss).length, given: dl.filter(x => !x.lcMiss && !x.given).length, conf: dl.filter(x => !x.lcMiss && !x.conf).length, mvt: dl.filter(x => !x.lcMiss && !x.mvt).length, nonStd: dl.filter(x => !x.std).length, noHo: logs.length - ho };
+  const q = { lcMiss: dl.filter(x => x.lcMiss).length, ficMiss: dl.filter(x => x.ficMiss).length, given: dl.filter(x => !x.lcMiss && !x.given).length, conf: dl.filter(x => !x.lcMiss && !x.conf).length, mvt: dl.filter(x => !x.lcMiss && !x.mvt).length, nonStd: dl.filter(x => !x.std).length, noHo: logs.length - ho, scanMiss: (D.scan || []).filter(x => x.chk && x.chk.missing.length).length, scans: (D.scan || []).length };
   const lc = staffStats(D, 'LC');
   return { ms, N, dl, byCode: Object.values(byCode).sort((a, b) => b.m - a.m || b.n - a.n), byGrp: Object.values(byGrp).sort((a, b) => b.m - a.m), byAl: Object.values(byAl).sort((a, b) => b.m - a.m), ot: Object.values(otBy).sort((a, b) => b.m - a.m), att: Object.values(attBy).sort((a, b) => a.func.localeCompare(b.func) || b.n - a.n), perMonth, logs: logs.length, ho, q, lc,
     flights: lc.reduce((s, r) => s + r.flights, 0), otMin: D.ot.reduce((s, o) => s + (+o.mins || 0), 0), chg: dl.filter(x => x.chg), mins: dl.reduce((s, x) => s + x.mins, 0) };
@@ -2213,7 +2213,7 @@ function mrepDoc(D) {
   <h2>${R.ms.length > 1 ? 7 : 6}. Overtime by reason</h2>${T(['Function', 'Reason', 'Entries', 'Hours'], R.ot.map(o => [o.func, o.reason, o.n, otH(o.m)]))}
   <h2>${R.ms.length > 1 ? 8 : 7}. Attendance</h2>${T(['Function', 'Status', 'Count'], R.att.map(a => [a.func, a.status, a.n]))}
   <h2>${R.ms.length > 1 ? 9 : 8}. LC workload and issues</h2>${T(['Staff', 'Flights', 'Workload', 'Issues', 'KPI score'], R.lc.filter(r => r.flights || r.issList.length).slice(0, 15).map(r => [r.name, r.flights, r.load, r.issList.length, r.score]))}
-  <h2>${R.ms.length > 1 ? 10 : 9}. Data quality</h2>${T(['Check', 'Count'], [['Delays without LC part', R.q.lcMiss], ['Delays without FIC part', R.q.ficMiss], ['LC part: "delay given by" blank', R.q.given], ['LC part: "confirmed by (SGS)" blank', R.q.conf], ['LC part: MVT not sent with the delay', R.q.mvt], ['Delay codes not in the IATA list', R.q.nonStd], ['Shift records not handed over', R.q.noHo]])}
+  <h2>${R.ms.length > 1 ? 10 : 9}. Data quality</h2>${T(['Check', 'Count'], [['Delays without LC part', R.q.lcMiss], ['Delays without FIC part', R.q.ficMiss], ['LC part: "delay given by" blank', R.q.given], ['LC part: "confirmed by (SGS)" blank', R.q.conf], ['LC part: MVT not sent with the delay', R.q.mvt], ['Delay codes not in the IATA list', R.q.nonStd], ['Shift records not handed over', R.q.noHo], ['Scanned documents', R.q.scans], ['Scanned documents with missing mandatory fields', R.q.scanMiss]])}
   </div>`;
   const text = `LC & FIC monthly management report · ${per}\n\nShifts handed over: ${R.ho} of ${R.logs}\nLC flight assignments: ${R.flights}\nDelays logged: ${R.dl.length} (${hm(R.mins)} h)\nSGS chargeable: ${R.chg.length} (${hm(chgM)} h)\nOvertime: ${otH(R.otMin)} h\nFlight issues: ${D.issue.length}\n\nTop delay codes:\n${R.byCode.slice(0, 5).map(c => `  ${c.c} ${IATA_BY[c.c] ? IATA_BY[c.c].t : ''}: ${c.n} times, ${hm(c.m)} h`).join('\n') || '  none'}\n\nTop airlines by delay time:\n${R.byAl.slice(0, 5).map(a => `  ${a.al}: ${a.n} delays, ${hm(a.m)} h, SGS chargeable ${a.chg}`).join('\n') || '  none'}\n\nFull report attached.`;
   const sheets = [
@@ -2233,6 +2233,222 @@ function mrepBody(D) {
   return `<div class="card"><h2>Monthly management report <small>pick Month, Quarter or Custom above</small></h2><div class="row"><button class="p" data-act="dlHtml">Download print-ready (.html → PDF)</button><button class="ghost" data-act="dlXlsx">Download Excel (.xlsx)</button><button class="ghost" data-act="copyTxt">Copy email text</button><a class="btnl g" href="${esc(mail)}">Open in mail</a></div></div>
     <div class="paper" data-noar><div class="doc" style="padding:18px">${lastDoc.body}</div></div>`;
 }
+/* ---------- Document scanner (CamScanner-style): camera photo → page-edge detection → corner adjust → straighten → clean, small JPEG pages ----------
+   Pages are stored as files (Claude link: assets; GitHub version: Supabase storage bucket "scans"), records in scan/{id}.
+   Limits against misuse: supervisors/admins only, every image re-drawn (no hidden content, no location data), page and daily caps, size cap per page. */
+const SCAN_CAT = ['FLIR / Loading instruction', 'Loadsheet', 'LDM / CPM / UWS', 'NOTOC', 'MVT', 'Delay evidence', 'Audit evidence', 'Handover / log', 'Other'];
+/* mandatory fields per document type (admins edit them in Setup › Scanned documents) */
+const SCAN_CHK = {
+  'FLIR / Loading instruction': ['Flight number, date and registration', 'Loading officer name', 'Loading officer signature', 'Every position filled: ULD number or bulk', 'Weight for each position', 'Special loads marked (DG, AVI, HEA, PER)', 'Deviations from the instruction noted', 'Load controller name / signature', 'Time completed'],
+  'Loadsheet': ['Flight number, date and registration', 'Edition number', 'ZFW, TOW and LAW with limits', 'Passenger and crew figures', 'Load controller name and signature', 'Last-minute changes entered and initialled', 'Captain acceptance signature'],
+  'LDM / CPM / UWS': ['Flight number, date and registration', 'ULD numbers with positions', 'Weights per position / compartment', 'Special load codes', 'Prepared by'],
+  'NOTOC': ['Flight number, date and registration', 'Each DG item: UN number, class, quantity, position', 'Special loads (AVI, PER, HUM…) listed', 'Loading supervisor signature', 'Captain signature'],
+  'MVT': ['Flight number, date and registration', 'Off-block and airborne times', 'Delay codes with times', 'Passenger total']
+};
+const scanChk = cat => ((S.scanSet && S.scanSet.chk) || SCAN_CHK)[cat] || [];
+/* AUTOMATIC CHECK, for SGS IT to connect later (OCR or AI service of their choice). Leave undefined to use the supervisor's ticks only.
+   window.SGS_SCAN_AUTOCHECK = async ({ category, fields, pages }) => ({ present: [field…], missing: [field…], note: '' })
+   pages are JPEG Blobs. Whatever it returns only pre-ticks the boxes: the supervisor still confirms each one. */
+const SCAN_LIM = { pages: 10, maxKB: 450, longSide: 2000, minSide: 600, dayPages: 60, gapMs: 4000, inMB: 25 };
+let scanJob = null, scanLastSave = 0;
+const scanSet = () => ({ dayPages: SCAN_LIM.dayPages, keepDays: 365, ...(S.scanSet || {}) });
+const canScan = () => !!(SESSION && SESSION.role !== 'staff');
+/* storage */
+async function scanStore() {
+  if (AUTH && Store.db && Store.db.scanUpload) return { up: b => Store.db.scanUpload(b), url: id => Store.db.scanUrl(id), del: id => Store.db.scanDel(id) };
+  const a = window.claude && claude.use ? await claude.use('assets') : null;
+  if (!a) return null;
+  return { up: async b => { const r = await a.upload(b); return { id: r.id, url: r.url }; }, url: async id => '/_blob/' + id, del: id => a.delete(id) };
+}
+/* ---- image helpers ---- */
+const cnv = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
+async function loadImg(file) {
+  if (!/^image\//.test(file.type || '')) throw new Error('Only photos can be scanned');
+  if (file.size > SCAN_LIM.inMB * 1048576) throw new Error(`Photo is larger than ${SCAN_LIM.inMB} MB`);
+  let bm = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() => null);
+  if (!bm) { const u = URL.createObjectURL(file); try { const im = new Image(); im.src = u; await im.decode(); bm = im; bm.width = im.naturalWidth; bm.height = im.naturalHeight; } catch (e) { throw new Error('This photo format could not be read. Take the photo from the Scan button, or save it as JPEG'); } finally { setTimeout(() => URL.revokeObjectURL(u), 5000); } }
+  if (Math.min(bm.width, bm.height) < SCAN_LIM.minSide) throw new Error('Photo is too small to read. Take it closer, in good light');
+  const k = Math.min(1, 3200 / Math.max(bm.width, bm.height)), c = cnv(Math.round(bm.width * k), Math.round(bm.height * k));
+  c.getContext('2d').drawImage(bm, 0, 0, c.width, c.height); bm.close && bm.close(); return c; // re-drawn: drops metadata and anything that is not pixels
+}
+function rot90(c) { const o = cnv(c.height, c.width), g = o.getContext('2d'); g.translate(o.width, 0); g.rotate(Math.PI / 2); g.drawImage(c, 0, 0); return o; }
+/* page-edge detection: brightest large region (paper) → its 4 extreme corners */
+function detectQuad(src) {
+  const k = 360 / Math.max(src.width, src.height), w = Math.max(8, Math.round(src.width * k)), h = Math.max(8, Math.round(src.height * k)), c = cnv(w, h), g = c.getContext('2d');
+  g.filter = 'blur(2px)'; g.drawImage(src, 0, 0, w, h); const d = g.getImageData(0, 0, w, h).data, gr = new Uint8Array(w * h), hist = new Array(256).fill(0);
+  for (let i = 0; i < w * h; i++) { const v = (d[i * 4] * 299 + d[i * 4 + 1] * 587 + d[i * 4 + 2] * 114) / 1000 | 0; gr[i] = v; hist[v]++; }
+  let sum = 0, sumB = 0, wB = 0, best = 0, th = 128; for (let i = 0; i < 256; i++) sum += i * hist[i];
+  for (let t = 0; t < 256; t++) { wB += hist[t]; if (!wB) continue; const wF = w * h - wB; if (!wF) break; sumB += t * hist[t]; const mB = sumB / wB, mF = (sum - sumB) / wF, v = wB * wF * (mB - mF) ** 2; if (v > best) { best = v; th = t; } }
+  const lab = new Int32Array(w * h).fill(-1); let bestC = null;
+  for (let s = 0; s < w * h; s++) { if (lab[s] !== -1 || gr[s] <= th) continue; const q = [s], pts = []; lab[s] = s;
+    while (q.length) { const p = q.pop(); pts.push(p); const x = p % w, y = (p / w) | 0; for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const nx = x + dx, ny = y + dy; if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue; const n = ny * w + nx; if (lab[n] === -1 && gr[n] > th) { lab[n] = s; q.push(n); } } }
+    if (!bestC || pts.length > bestC.length) bestC = pts; }
+  const inset = () => [[.05, .05], [.95, .05], [.95, .95], [.05, .95]].map(([x, y]) => [x * src.width, y * src.height]);
+  if (!bestC || bestC.length < w * h * .12 || bestC.length > w * h * .97) return inset();
+  let tl, tr, br, bl, a = Infinity, b = -Infinity, cc = -Infinity, e = Infinity;
+  for (const p of bestC) { const x = p % w, y = (p / w) | 0; if (x + y < a) { a = x + y; tl = [x, y]; } if (x + y > b) { b = x + y; br = [x, y]; } if (x - y > cc) { cc = x - y; tr = [x, y]; } if (x - y < e) { e = x - y; bl = [x, y]; } }
+  const Q = [tl, tr, br, bl].map(([x, y]) => [x / k, y / k]);
+  const area = Math.abs(Q.reduce((s, p, i) => { const n = Q[(i + 1) % 4]; return s + p[0] * n[1] - n[0] * p[1]; }, 0)) / 2;
+  const cross = i => { const a = Q[i], b = Q[(i + 1) % 4], c = Q[(i + 2) % 4]; return (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]); };
+  const convex = [0, 1, 2, 3].map(cross).every((v, _, A) => Math.sign(v) === Math.sign(A[0]) && v !== 0);
+  return area > src.width * src.height * .12 && convex ? Q : inset();
+}
+/* homography: unit square → quad, then sample */
+function homog(q) {
+  const [[x0, y0], [x1, y1], [x2, y2], [x3, y3]] = q, dx1 = x1 - x2, dx2 = x3 - x2, dy1 = y1 - y2, dy2 = y3 - y2, sx = x0 - x1 + x2 - x3, sy = y0 - y1 + y2 - y3, den = dx1 * dy2 - dx2 * dy1;
+  const g = (sx * dy2 - dx2 * sy) / den, h = (dx1 * sy - sx * dy1) / den;
+  return [x1 - x0 + g * x1, x3 - x0 + h * x3, x0, y1 - y0 + g * y1, y3 - y0 + h * y3, y0, g, h];
+}
+function warp(src, q0, mode) {
+  const cx = q0.reduce((s, p) => s + p[0], 0) / 4, cy = q0.reduce((s, p) => s + p[1], 0) / 4, srt = q0.slice().sort((a, b) => Math.atan2(a[1] - cy, a[0] - cx) - Math.atan2(b[1] - cy, b[0] - cx)), st = srt.reduce((bi, p, i) => p[0] + p[1] < srt[bi][0] + srt[bi][1] ? i : bi, 0), q = [0, 1, 2, 3].map(i => srt[(st + i) % 4]);
+  const L = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]); let W = Math.max(L(q[0], q[1]), L(q[3], q[2])), H = Math.max(L(q[0], q[3]), L(q[1], q[2]));
+  const k = SCAN_LIM.longSide / Math.max(W, H); W = Math.round(W * k); H = Math.round(H * k);
+  const sd = src.getContext('2d').getImageData(0, 0, src.width, src.height).data, sw = src.width, sh = src.height, o = cnv(W, H), og = o.getContext('2d'), od = og.createImageData(W, H), D = od.data, [a, b, c, d, e, f, g, h] = homog(q);
+  for (let y = 0; y < H; y++) { const v = (y + .5) / H; for (let x = 0; x < W; x++) { const u = (x + .5) / W, z = g * u + h * v + 1, X = Math.min(sw - 1.001, Math.max(0, (a * u + b * v + c) / z)), Y = Math.min(sh - 1.001, Math.max(0, (d * u + e * v + f) / z)), xi = X | 0, yi = Y | 0, fx = X - xi, fy = Y - yi, i0 = (yi * sw + xi) * 4, i1 = i0 + sw * 4, o4 = (y * W + x) * 4;
+    for (let ch = 0; ch < 3; ch++) D[o4 + ch] = (sd[i0 + ch] * (1 - fx) + sd[i0 + 4 + ch] * fx) * (1 - fy) + (sd[i1 + ch] * (1 - fx) + sd[i1 + 4 + ch] * fx) * fy; D[o4 + 3] = 255; } }
+  og.putImageData(od, 0, 0); return enhance(o, mode);
+}
+/* "Document": flatten shadows (divide by a blurred background), boost contrast, grey; "Grey"; "Colour": light auto-level */
+function enhance(c, mode) {
+  if (mode === 'colour') { const g = c.getContext('2d'); g.filter = 'contrast(1.12) saturate(1.05)'; g.drawImage(c, 0, 0); g.filter = 'none'; return c; }
+  const W = c.width, H = c.height, g = c.getContext('2d'), id = g.getImageData(0, 0, W, H), d = id.data;
+  const bw = Math.max(8, W / 24 | 0), bh = Math.max(8, H / 24 | 0), bc = cnv(bw, bh), bg = bc.getContext('2d'); bg.filter = 'blur(2px)'; bg.drawImage(c, 0, 0, bw, bh);
+  const big = cnv(W, H), bgg = big.getContext('2d'); bgg.imageSmoothingQuality = 'high'; bgg.drawImage(bc, 0, 0, W, H); const B = bgg.getImageData(0, 0, W, H).data;
+  for (let i = 0; i < d.length; i += 4) { const lum = d[i] * .299 + d[i + 1] * .587 + d[i + 2] * .114, bl = Math.max(40, B[i] * .299 + B[i + 1] * .587 + B[i + 2] * .114);
+    let v = Math.min(255, lum / bl * 245); if (mode === 'doc') v = v > 200 ? 255 : Math.max(0, (v - 40) * 255 / 160); d[i] = d[i + 1] = d[i + 2] = v; }
+  g.putImageData(id, 0, 0); return c;
+}
+async function toJpeg(c) {
+  let cur = c;
+  for (const [q, s] of [[.78, 1], [.68, 1], [.6, 1], [.6, .85], [.55, .75]]) {
+    if (s !== 1) { cur = cnv(Math.round(c.width * s), Math.round(c.height * s)); cur.getContext('2d').drawImage(c, 0, 0, cur.width, cur.height); }
+    const b = await new Promise(r => cur.toBlob(r, 'image/jpeg', q)); if (b.size <= SCAN_LIM.maxKB * 1024) return { blob: b, w: cur.width, h: cur.height };
+  }
+  throw new Error('Page is too detailed to store; retake it closer to the page');
+}
+/* ---- scanner dialog ---- */
+function scanOpen(pre = {}) {
+  if (!canScan()) return toast('Only supervisors and admins can scan documents');
+  scanJob = { pages: [], meta: { cat: pre.cat || SCAN_CAT[0], flt: pre.flt || '', note: '' } }; scanPick();
+}
+function scanPick() {
+  const n = scanJob.pages.length;
+  openDlg(`<h3 style="margin:0">📷 Scan document · page ${n + 1}</h3><p class="mut sm" style="margin:6px 0">Lay the page flat on a darker surface, fill the screen, good light, no flash glare.</p>
+    ${n ? `<div class="row" style="gap:6px;flex-wrap:wrap">${scanJob.pages.map((p, i) => `<img src="${p.prev}" alt="Page ${i + 1}" style="height:70px;border:1px solid var(--line);border-radius:4px">`).join('')}</div>` : ''}
+    <div class="row" style="margin-top:10px;flex-wrap:wrap"><label class="btnl p" style="cursor:pointer"><input type="file" id="scCam" accept="image/*" capture="environment" hidden>Take photo</label><label class="btnl ghost" style="cursor:pointer;border:1px solid var(--line)"><input type="file" id="scGal" accept="image/*" hidden>Choose from gallery</label></div>
+    <div class="row" style="justify-content:flex-end;margin-top:12px"><button type="button" class="ghost" id="dCancel">Cancel</button>${n ? '<button class="p">Finish and save</button>' : ''}</div>`, async () => { if (!scanJob.pages.length) throw new Error('Add at least one page'); setTimeout(scanMeta, 50); });
+}
+async function scanFile(file) {
+  try { toast('Finding the page edges…'); const img = await loadImg(file); scanJob.cur = { img, q: detectQuad(img), mode: 'doc' }; scanCrop(); } catch (e) { toast(e.message || String(e)); }
+}
+function scanCrop() {
+  const d = $('#dlg'); if (d.open) d.close();
+  openDlg(`<h3 style="margin:0">Adjust the corners</h3><p class="mut sm" style="margin:4px 0">Drag the 4 dots onto the page corners.</p>
+    <div id="scWrap" style="position:relative;touch-action:none;max-width:100%;margin:auto"><canvas id="scC" style="max-width:100%;max-height:58vh;display:block;margin:auto"></canvas></div>
+    <div class="row" style="flex-wrap:wrap;gap:6px;margin-top:8px"><button type="button" class="sm ghost" data-sc="auto">Auto-detect</button><button type="button" class="sm ghost" data-sc="full">Whole photo</button><button type="button" class="sm ghost" data-sc="rot">Rotate ↻</button>
+      <select id="scMode" style="width:auto;min-height:36px"><option value="doc">Document (black and white, sharp)</option><option value="grey">Grey (stamps, signatures)</option><option value="colour">Colour</option></select></div>
+    <div class="row" style="justify-content:flex-end;margin-top:10px"><button type="button" class="ghost" id="dCancel">Cancel</button><button type="button" class="ghost" data-sc="retake">Retake</button><button class="p">Straighten and add page</button></div>`,
+    async () => { const J = scanJob.cur; J.mode = $('#scMode').value; toast('Straightening…'); await new Promise(r => setTimeout(r, 30));
+      const out = warp(J.img, J.q, J.mode), j = await toJpeg(out), pv = cnv(140, Math.round(140 * j.h / j.w)); pv.getContext('2d').drawImage(out, 0, 0, pv.width, pv.height);
+      scanJob.pages.push({ ...j, prev: pv.toDataURL('image/jpeg', .6) }); scanJob.cur = null; toast(`Page ${scanJob.pages.length} added (${Math.round(j.blob.size / 1024)} KB)`); setTimeout(scanPick, 50); });
+  const c = $('#scC'), J = scanJob.cur; $('#scMode').value = J.mode;
+  const draw = () => { const k = Math.min(1, 900 / Math.max(J.img.width, J.img.height)); c.width = Math.round(J.img.width * k); c.height = Math.round(J.img.height * k); const g = c.getContext('2d'); g.drawImage(J.img, 0, 0, c.width, c.height);
+    const P = J.q.map(([x, y]) => [x * k, y * k]); g.fillStyle = 'rgba(11,110,79,.18)'; g.strokeStyle = '#19c37d'; g.lineWidth = 3; g.beginPath(); P.forEach(([x, y], i) => i ? g.lineTo(x, y) : g.moveTo(x, y)); g.closePath(); g.fill(); g.stroke();
+    P.forEach(([x, y]) => { g.beginPath(); g.arc(x, y, 14 * c.width / (c.clientWidth || c.width), 0, 7); g.fillStyle = '#fff'; g.fill(); g.lineWidth = 4; g.stroke(); }); c._k = k; };
+  draw(); let drag = -1;
+  const pos = ev => { const r = c.getBoundingClientRect(); return [(ev.clientX - r.left) * c.width / r.width / c._k, (ev.clientY - r.top) * c.height / r.height / c._k]; };
+  c.onpointerdown = ev => { const [x, y] = pos(ev), tol = 40 * J.img.width / (c.clientWidth || 1) * c._k / c._k; let bi = -1, bd = Infinity; J.q.forEach(([qx, qy], i) => { const dd = Math.hypot(qx - x, qy - y); if (dd < bd) { bd = dd; bi = i; } }); if (bd < Math.max(tol, J.img.width * .08)) { drag = bi; c.setPointerCapture(ev.pointerId); } };
+  c.onpointermove = ev => { if (drag < 0) return; const [x, y] = pos(ev); J.q[drag] = [Math.max(0, Math.min(J.img.width, x)), Math.max(0, Math.min(J.img.height, y))]; draw(); };
+  c.onpointerup = () => { drag = -1; };
+  $('#dlg').querySelectorAll('[data-sc]').forEach(b => b.onclick = () => { const a = b.dataset.sc;
+    if (a === 'auto') J.q = detectQuad(J.img); if (a === 'full') J.q = [[0, 0], [J.img.width, 0], [J.img.width, J.img.height], [0, J.img.height]];
+    if (a === 'rot') { J.img = rot90(J.img); J.q = detectQuad(J.img); } if (a === 'retake') { scanJob.cur = null; $('#dlg').close(); setTimeout(scanPick, 50); return; } draw(); });
+}
+function scanMeta() {
+  const fl = shiftFlights(S.shift).filter(x => !String(fKey(x)).startsWith('TASK')).map(fName), m = scanJob.meta;
+  openDlg(`<h3 style="margin:0">Save scanned document · ${scanJob.pages.length} page(s)</h3>
+    <div class="fg1"><div class="f"><label for="scCat">Document type</label><select id="scCat">${SCAN_CAT.map(c => `<option ${c === m.cat ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></div>
+    <div class="f"><label for="scFlt">Flight (if any)</label><input id="scFlt" list="scFltL" value="${esc(m.flt)}" placeholder="e.g. QR1189"><datalist id="scFltL">${fl.map(x => `<option value="${esc(x)}">`).join('')}</datalist></div>
+    <div id="scChk"></div>
+    <div class="f"><label for="scNote">Note / action on missing items</label><input id="scNote" placeholder="e.g. loading officer called back to sign"></div></div>
+    <div class="row" style="justify-content:flex-end"><button type="button" class="ghost" id="dCancel">Cancel</button><button class="p">Save document</button></div>`, async () => {
+    const cat = $('#scCat').value, flt = $('#scFlt').value.trim().toUpperCase().replace(/\s+/g, ''), note = $('#scNote').value.trim(), fields = scanChk(cat);
+    const ok = fields.filter((f, i) => ($('#scK' + i) || {}).checked), missing = fields.filter(f => !ok.includes(f));
+    if (flt && !/^[A-Z0-9]{2}\d{1,4}[A-Z]?$/.test(flt)) throw new Error('Flight should look like QR1189');
+    if (missing.length && note.length < 5) throw new Error(`${missing.length} mandatory field(s) not ticked: write the action taken in the note`);
+    if (Date.now() - scanLastSave < SCAN_LIM.gapMs) throw new Error('Please wait a few seconds between saves');
+    const mine = (S.scans || []).filter(x => x.user === (SESSION && SESSION.user)).reduce((n, x) => n + (x.pages || []).length, 0);
+    if (!isAdmin() && mine + scanJob.pages.length > scanSet().dayPages) throw new Error(`Daily limit of ${scanSet().dayPages} pages reached. Ask an admin`);
+    const st = await scanStore(); if (!st) throw new Error('Scanning needs Editor access on the shared link');
+    scanLastSave = Date.now(); toast('Uploading…'); const pages = [];
+    for (const p of scanJob.pages) { const r = await st.up(p.blob); pages.push({ id: r.id, w: p.w, h: p.h, kb: Math.round(p.blob.size / 1024) }); }
+    await Store.set('scan/' + uid(), { date: S.date, month: month(), shift: S.shift, func: S.func, cat, flt, note, pages, chk: fields.length ? { fields, ok, missing, auto: !!scanJob.auto } : null, user: SESSION.user, by: me() || SESSION.name, at: nowStamp() });
+    scanJob = null; toast(missing.length ? `Saved · ${missing.length} field(s) flagged missing` : 'Document saved');
+  });
+  const draw = async () => { const cat = $('#scCat').value, F = scanChk(cat), box = $('#scChk'); if (!F.length) { box.innerHTML = ''; return; }
+    box.innerHTML = `<div class="f"><label>Mandatory fields: tick what is filled in</label>${F.map((f, i) => `<label class="ck" style="display:flex;gap:8px;align-items:center;margin:4px 0"><input type="checkbox" id="scK${i}"> ${esc(f)} <span class="mut sm" id="scA${i}"></span></label>`).join('')}</div>`;
+    if (typeof window.SGS_SCAN_AUTOCHECK === 'function') { try { const r = await window.SGS_SCAN_AUTOCHECK({ category: cat, fields: F, pages: scanJob.pages.map(p => p.blob) }) || {}; F.forEach((f, i) => { if ((r.present || []).includes(f)) { $('#scK' + i).checked = true; $('#scA' + i).textContent = '(auto)'; } if ((r.missing || []).includes(f)) $('#scA' + i).textContent = '(auto: missing)'; }); scanJob.auto = true; } catch (e) { console.warn('auto-check', e); } } };
+  $('#scCat').onchange = draw; draw();
+}
+/* viewer + PDF */
+async function scanView(id) {
+  const s = (S.scans || []).find(x => x._id === id); if (!s) return; const st = await scanStore(); if (!st) return toast('Files are not available in this view');
+  const urls = await Promise.all(s.pages.map(p => st.url(p.id)));
+  const canDel = isAdmin() || (SESSION && s.user === SESSION.user && s.date === S.date && s.shift === S.shift);
+  openDlg(`<h3 style="margin:0">${esc(s.cat)}${s.flt ? ' · ' + esc(s.flt) : ''}</h3><p class="mut sm" style="margin:4px 0">${esc(fmtD(s.date))} ${esc(s.shift)} · ${s.pages.length} page(s) · by ${esc(s.by)} · ${esc(s.at)}${s.note ? ' · ' + esc(s.note) : ''}</p>
+    ${s.chk ? `<div class="sm" style="margin:4px 0">${s.chk.missing.length ? `<span class="tag bad">${s.chk.missing.length} missing</span> ${esc(s.chk.missing.join(' · '))}` : '<span class="tag ok">All mandatory fields ticked</span>'}${s.chk.auto ? ' <span class="mut">(auto-check used)</span>' : ''}</div>` : ''}<div style="max-height:62vh;overflow:auto">${urls.map((u, i) => `<img src="${esc(u)}" alt="Page ${i + 1}" style="width:100%;border:1px solid var(--line);margin-bottom:8px">`).join('')}</div>
+    <div class="row" style="justify-content:flex-end;margin-top:8px">${canDel ? '<button type="button" class="ghost" id="scDel" style="margin-inline-end:auto;color:var(--red)">Delete</button>' : ''}<button type="button" class="ghost" id="scPdf">Download PDF</button><button type="button" class="p" id="dCancel">Close</button></div>`, async () => {});
+  $('#scPdf').onclick = () => scanPdf(s, urls);
+  if (canDel) $('#scDel').onclick = async () => { if (!confirm('Delete this scanned document for everyone?')) return; for (const p of s.pages) { try { await st.del(p.id); } catch (e) {} } await Store.del('scan/' + s._id); $('#dlg').close(); toast('Deleted'); };
+}
+async function scanPdf(s, urls) {
+  try { toast('Making the PDF…');
+    const J = window.jspdf || await new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js'; sc.onload = () => res(window.jspdf); sc.onerror = () => rej(new Error('Could not load the PDF maker')); document.head.appendChild(sc); });
+    const pdf = new J.jsPDF({ unit: 'mm', format: 'a4' });
+    for (let i = 0; i < urls.length; i++) { const b = await (await fetch(urls[i])).blob(), du = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(b); }), p = s.pages[i];
+      if (i) pdf.addPage(); const k = Math.min(200 / p.w, 287 / p.h); pdf.addImage(du, 'JPEG', (210 - p.w * k) / 2, 5, p.w * k, p.h * k); }
+    await save(`SGS_${s.cat.replace(/\W+/g, '_')}_${s.flt || 'doc'}_${s.date}.pdf`, pdf.output('blob'));
+  } catch (e) { toast('PDF failed: ' + (e.message || e)); }
+}
+/* My shift card + events */
+function scanCard() {
+  if (!canScan()) return '';
+  const L = (S.scans || []).filter(s => s.shift === S.shift && s.func === S.func).sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  return `<section class="step" id="st-scan"><h2><span class="num">📷</span>Scanned documents<small>as needed</small><span class="r"><button class="sm p" data-act="stScan">Scan document</button></span></h2>
+    ${L.length ? L.map(s => `<div class="ev"><div><b>${esc(s.cat)}</b>${s.flt ? ' · ' + esc(s.flt) : ''} <span class="mut sm">${s.pages.length} page(s), ${s.pages.reduce((n, p) => n + (p.kb || 0), 0)} KB</span>${s.chk ? (s.chk.missing.length ? ` <span class="tag bad">${s.chk.missing.length} missing</span>` : ' <span class="tag ok">checked</span>') : ''}${s.note ? `<div class="sm">${esc(s.note)}</div>` : ''}<div class="by">✎ ${esc(s.by)} · ${esc(s.at)}</div></div><button class="sm ghost" data-act="stScanV" data-id="${esc(s._id)}">Open</button></div>`).join('') : '<p class="mut">No documents scanned this shift. Use your phone: the camera opens, the page is found, straightened and cleaned automatically.</p>'}
+    <p class="mut sm" style="margin:6px 0 0">Supervisors and admins only. Not included in emailed reports.</p></section>`;
+}
+document.addEventListener('click', ev => {
+  const b = ev.target.closest('[data-act="stScan"],[data-act="stScanV"]'); if (!b) return;
+  if (b.dataset.act === 'stScan') scanOpen(); else scanView(b.dataset.id);
+});
+document.addEventListener('change', ev => { const t = ev.target; if (t && (t.id === 'scCam' || t.id === 'scGal') && t.files[0]) { const f = t.files[0]; t.value = ''; scanFile(f); } });
+{ const _shiftSc = VIEWS.shift; VIEWS.shift = () => { const h = _shiftSc(); return canScan() ? h + scanCard() : h; }; }
+{ const _subSc = subscribe; subscribe = function () { _subSc(); Store.watchQuery('scan', 'date', S.date, d => { S.scans = d; if (view === 'shift') render(); }); Store.watchDoc('settings/scan', d => { S.scanSet = d; }); }; }
+/* Setup (admin): checklists, daily cap, retention clean-up, storage used */
+function scanSetupCard() {
+  const set = scanSet(), chk = (S.scanSet && S.scanSet.chk) || SCAN_CHK;
+  return `<form class="card" id="scSetF"><h2>Scanned documents <small>admins only</small></h2>
+    <div class="fg"><div class="f"><label for="scDay">Pages per supervisor per day</label><input id="scDay" type="number" min="5" max="500" value="${esc(set.dayPages)}"></div><div class="f"><label for="scKeep">Keep scans for (days)</label><input id="scKeep" type="number" min="30" max="3650" value="${esc(set.keepDays)}"></div></div>
+    <p class="mut sm" style="margin:6px 0">Mandatory fields per document type, one per line. Supervisors tick them after each scan; unticked ones are flagged.</p>
+    ${SCAN_CAT.filter(c => !/evidence|Handover|Other/.test(c)).map((c, i) => `<div class="f"><label for="scL${i}">${esc(c)}</label><textarea id="scL${i}" data-cat="${esc(c)}" rows="4">${esc((chk[c] || []).join('\n'))}</textarea></div>`).join('')}
+    <div class="row"><button class="p">Save scanner settings</button><button type="button" class="ghost" data-act="stScanPurge">Delete scans older than ${esc(set.keepDays)} days</button><span class="mut sm" id="scUse"></span></div></form>`;
+}
+document.addEventListener('submit', async ev => {
+  if (!ev.target || ev.target.id !== 'scSetF' || !isAdmin()) return; ev.preventDefault();
+  const chk = {}; ev.target.querySelectorAll('textarea[data-cat]').forEach(t => chk[t.dataset.cat] = t.value.split('\n').map(x => x.trim()).filter(Boolean).slice(0, 25));
+  await Store.set('settings/scan', { dayPages: Math.max(5, Math.min(500, +$('#scDay').value || 60)), keepDays: Math.max(30, Math.min(3650, +$('#scKeep').value || 365)), chk }); toast('Scanner settings saved');
+});
+document.addEventListener('click', async ev => {
+  const b = ev.target.closest('[data-act="stScanPurge"]'); if (!b || !isAdmin()) return;
+  const cut = addDays(todayISO(), -scanSet().keepDays), old = (await allDocs('scan')).filter(r => (r.data.date || '') < cut);
+  if (!old.length) return toast('No scans older than ' + scanSet().keepDays + ' days');
+  if (!confirm(`Delete ${old.length} scanned document(s) from before ${fmtD(cut)} for good? Download any you need first.`)) return;
+  const st = await scanStore(); for (const r of old) { for (const p of r.data.pages || []) { try { st && await st.del(p.id); } catch (e) {} } await Store.del('scan/' + r.id); } toast(old.length + ' old scans deleted');
+});
+{ const _setupSc = VIEWS.setup; VIEWS.setup = () => { const h = _setupSc(); if (!isAdmin()) return h;
+  setTimeout(async () => { const el = $('#scUse'); if (!el || AUTH) return; try { const a = window.claude && claude.use ? await claude.use('assets') : null; if (!a) return; const r = await a.list(); const u = r.usage || {}; const mb = (u.bytes || u.usedBytes || (r.assets || []).reduce((n, x) => n + (x.sizeBytes || 0), 0)) / 1048576; el.textContent = `Files stored: ${(r.assets || []).length}, ${mb.toFixed(1)} MB`; } catch (e) {} }, 300);
+  return h + scanSetupCard(); }; }
 /* ---------- routing & boot ---------- */
 const route = () => { let h = location.hash.slice(1); h = ALIAS[h] || h; view = VIEWS[h] ? h : 'shift'; render(); };
 window.addEventListener('hashchange', route);

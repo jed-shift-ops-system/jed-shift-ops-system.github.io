@@ -75,3 +75,10 @@ begin
   on conflict (coll, id) do update set data = excluded.data, updated_at = now();
 end $$;
 grant execute on function public.ask_password_reset(text, text) to anon, authenticated;
+
+-- Scanned documents (run once when the scanner is used on this site): private bucket, signed-in users only, JPEG up to 600 KB
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values ('scans', 'scans', false, 614400, array['image/jpeg']) on conflict (id) do nothing;
+create policy "scans read" on storage.objects for select to authenticated using (bucket_id = 'scans');
+create policy "scans add" on storage.objects for insert to authenticated with check (bucket_id = 'scans');
+create policy "scans delete" on storage.objects for delete to authenticated using (bucket_id = 'scans');

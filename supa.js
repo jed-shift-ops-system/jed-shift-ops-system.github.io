@@ -35,6 +35,10 @@ window.SGSDB = (() => {
     collection(coll) {
       return { where: (f, op, v) => ({ onSnapshot: (ok, err) => watch({ coll, f, v, err, cb: rows => ok({ docs: rows.map(r => ({ id: r.id, data: () => r.data })) }) }) }) };
     },
+    /* scanned document pages: private bucket "scans" (see setup.sql) */
+    async scanUpload(blob) { const path = new Date().toISOString().slice(0, 7) + '/' + Date.now() + '-' + Math.random().toString(36).slice(2, 8) + '.jpg'; const { error } = await sb.storage.from('scans').upload(path, blob, { contentType: 'image/jpeg', upsert: false }); if (error) throw error; return { id: path }; },
+    async scanUrl(path) { const { data, error } = await sb.storage.from('scans').createSignedUrl(path, 3600); if (error) throw error; return data.signedUrl; },
+    async scanDel(path) { const { error } = await sb.storage.from('scans').remove([path]); if (error) throw error; },
     /* admin tools */
     async rows(coll, f, v) { return fetchRows({ coll, f, v }); },
     async olderThan(month) { const out = []; for (let from = 0; ; from += 1000) { const { data, error } = await sb.from('docs').select('coll,id,data').lt('data->>month', month).neq('coll', 'hist').range(from, from + 999); if (error) throw error; out.push(...data); if (data.length < 1000) break; } return out; },
