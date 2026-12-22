@@ -995,6 +995,8 @@ function vTraining() {
 
 /* 5. Shift audit */
 const auditDraft = { items: {} };
+/* keep typed audit fields in the draft as they are typed, so a background refresh (new data from another supervisor) never wipes them */
+document.addEventListener('input', ev => { if (ev.target && ['auFl', 'auA', 'auSup'].includes(ev.target.id)) keepAuditFields(); });
 function vAudit() {
   const f = 'LC', sh = S.shift, team = onDuty(f, S.date, sh).filter(d => !isSup(d.st)), al = allocOf(sh, f), fl = shiftFlights(sh);
   const done = S.audits.filter(a => a.shift === sh);
