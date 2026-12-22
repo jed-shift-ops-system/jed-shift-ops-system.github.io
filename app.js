@@ -1570,7 +1570,8 @@ function mailPwDlg(name, email, pw) {
   const mto = 'mailto:' + encodeURIComponent(email) + '?subject=' + encodeURIComponent(subj) + '&body=' + encodeURIComponent(body);
   openDlg(`<h3 style="margin:0">New password for ${esc(name)}</h3><p class="sm">Username: <b>${esc(email)}</b></p><p style="font:600 22px/1.2 ui-monospace,monospace;letter-spacing:.06em;background:#eef4f6;padding:10px 14px;border-radius:8px;user-select:all">${esc(pw)}</p>
     <p class="mut sm">The old password no longer works. Open the email below: it is addressed to ${esc(email)} with the link, username and this password already written. Check it and press Send.</p>
-    <div class="row" style="justify-content:flex-end;flex-wrap:wrap"><a href="${esc(owa)}" target="_blank" rel="noopener"><button type="button" class="p">Open email in Outlook web</button></a><a href="${esc(mto)}"><button type="button" class="ghost">Email app</button></a><button type="button" class="ghost" data-act="stDlgClose">Done</button></div>`);
+    <div class="row" style="justify-content:flex-end;flex-wrap:wrap"><a href="${esc(owa)}" target="_blank" rel="noopener"><button type="button" class="p">Open email in Outlook web</button></a><a href="${esc(mto)}"><button type="button" class="ghost">Email app</button></a><button type="button" class="ghost" id="pwMailCopy">Copy email text</button><button type="button" class="ghost" data-act="stDlgClose">Done</button></div>`);
+  const cb = $('#pwMailCopy'); if (cb) cb.onclick = async () => { try { await navigator.clipboard.writeText('To: ' + email + '\nSubject: ' + subj + '\n\n' + body); toast('Email text copied: paste it into a new email in Outlook'); } catch (e) { toast('Copy blocked: select the password above and copy it'); } };
 }
 function sendPwDlg(name, email, pw) {
   const teams = 'https://teams.microsoft.com/l/chat/0/0?users=' + encodeURIComponent(email);
