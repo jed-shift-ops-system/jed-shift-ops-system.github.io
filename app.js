@@ -572,7 +572,7 @@ function vKpi() {
   loadRange();
   const K = kpiSet(), ms = periodMonths(), D = RD.key === ms.join(',') ? RD.data : null, due = trnDue(60), exp = due.filter(x => x.n < 0), soon = due.filter(x => x.n >= 0);
   const per = `<div class="row" style="gap:6px;flex-wrap:wrap;align-items:center"><div class="tabs" style="margin:0">${[['M', 'Month'], ['Q', 'Quarter'], ['H', 'Half year'], ['Y', '12 months'], ['C', 'Custom']].map(([k, t]) => `<button class="sm" data-act="kpiPer" data-k="${k}" aria-pressed="${kpiP.type === k}">${t}</button>`).join('')}</div>${kpiP.type === 'C' ? `<input type="month" id="kpiFrom" value="${esc(kpiP.from || month())}" style="max-width:170px;min-height:36px"> to <input type="month" id="kpiTo" value="${esc(kpiP.to || month())}" style="max-width:170px;min-height:36px">` : ''}<span class="mut sm">${esc(perLabel(ms))} · based on the date at the top</span></div>`;
-  const tabs = `<div class="tabs" style="margin:12px 0">${[['ov', 'Overview'], ['staff', 'Staff'], ['sups', 'Supervisors'], ['iss', 'Issues & actions'], ['deleg', 'Delegations & changes'], ['att', 'Attendance & OT'], ['prac', 'Practice loadsheets'], ...(P2() ? [['sent', 'Staff entries']] : []), ...(efOn() || (S.efSet && S.efSet.airlines) ? [['ef', 'E-filing pilot']] : []), ['due', `Licence reminders (${due.length})`], ['w', 'Airline weights']].map(([k, t]) => `<button class="sm" data-act="kpiTab" data-k="${k}" aria-pressed="${kpiTab === k}">${esc(t)}</button>`).join('')}</div>`;
+  const tabs = `<div class="tabs" style="margin:12px 0">${[['ov', 'Overview'], ['mrep', 'Monthly report'], ['staff', 'Staff'], ['sups', 'Supervisors'], ['iss', 'Issues & actions'], ['deleg', 'Delegations & changes'], ['att', 'Attendance & OT'], ['prac', 'Practice loadsheets'], ...(P2() ? [['sent', 'Staff entries']] : []), ...(efOn() || (S.efSet && S.efSet.airlines) ? [['ef', 'E-filing pilot']] : []), ['due', `Licence reminders (${due.length})`], ['w', 'Airline weights']].map(([k, t]) => `<button class="sm" data-act="kpiTab" data-k="${k}" aria-pressed="${kpiTab === k}">${esc(t)}</button>`).join('')}</div>`;
   const head = `<div class="card"><h2>Admin analytics <small>admins only</small><span class="r"><button class="ghost sm" data-act="kpiR">Refresh</button> <button class="p sm" data-act="kpiX">Download Excel</button></span></h2>${per}<p class="mut sm" style="margin:8px 0 0">Built from every saved allocation (LC and FIC), shift record, delay, flight issue, audit, overtime, attendance, shift-lead change and the change log in the period. Cancelled and not-handled flights are skipped.</p></div>`;
   let body = '';
   const wait = '<div class="empty">Reading the records for this period…</div>';
@@ -608,6 +608,7 @@ function vKpi() {
     if (!D) body = wait; else { const L = D.att.slice().sort((a, b) => (b.date || '').localeCompare(a.date || '')), O = D.ot.slice().sort((a, b) => (b.date || '').localeCompare(a.date || ''));
       body = `<div class="card"><h2>Attendance <small>${L.length}</small></h2>${L.length ? `<div class="scroll" style="max-height:50vh"><table class="stack"><thead><tr><th>Date</th><th>Function</th><th>Staff</th><th>Status</th><th>Justification / remarks</th><th>By</th></tr></thead><tbody>${L.map(a => `<tr><td>${esc(fmtD(a.date))} ${esc(a.shift || '')}</td><td>${esc(a.func)}</td><td>${esc(a.name)}</td><td><span class="tag ${UNAV.has(a.status) ? 'bad' : 'am'}">${esc(a.status)}</span>${a.noBan ? ' <span class="tag ok" title="Administration confirmed no vacation ban">no ban ✓</span>' : ''}${a.override ? ' <span class="tag bad">2nd excuse</span>' : ''}</td><td class="sm">${esc(a.remarks || '')}</td><td class="sm">${esc(a.by || '')}</td></tr>`).join('')}</tbody></table></div>` : '<p class="mut">No attendance records.</p>'}</div>
       <div class="card" style="margin-top:16px"><h2>Overtime <small>${otH(O.reduce((s, o) => s + (+o.mins || 0), 0))} h in ${O.length} entries</small></h2>${O.length ? `<div class="scroll" style="max-height:40vh"><table class="stack"><thead><tr><th>Date</th><th>Function</th><th>Staff</th><th>Hours</th><th>Reason</th><th>Flight</th><th>Status</th><th>By</th></tr></thead><tbody>${O.map(o => `<tr><td>${esc(fmtD(o.date))} ${esc(o.shift || '')}</td><td>${esc(o.func)}</td><td>${esc(o.name)}</td><td>${otH(+o.mins || 0)}</td><td class="sm">${esc(o.reason || '')}</td><td>${esc(o.flight || '')}</td><td>${esc(o.status || '')}</td><td class="sm">${esc(o.sup || '')}</td></tr>`).join('')}</tbody></table></div>` : '<p class="mut">No overtime.</p>'}</div>`; }
+  } else if (kpiTab === 'mrep') { body = D ? mrepBody(D) : wait;
   } else if (kpiTab === 'sent') { body = D ? staffKpi(D) : wait;
   } else if (kpiTab === 'ef') { body = D ? efKpi(D) : wait;
   } else body = kpiOldBody(K, due, exp, soon);
@@ -729,19 +730,21 @@ function partTxt(d, p) {
 function partCell(d, p) {
   const x = d[p]; if (!x) return `<span class="tag am">${p === 'lc' ? 'LC' : 'FIC'} part missing</span>`;
   const tick = p === 'lc' ? `<span class="tag ${x.mvt ? 'ok' : 'bad'}">MVT ${x.mvt ? '✓' : '✗'}</span>` : `<span class="tag ${x.chg ? 'bad' : 'ok'}">${x.chg ? 'Chargeable SGS' : 'Not SGS'}</span>`;
-  return `${esc(p === 'lc' ? `${x.code} · ${x.time} · ${x.reason}` : `FIDS ${x.code} · ${x.time} · ${x.text}`)} ${tick}${p === 'lc' && (x.given || x.conf) ? `<div class="sm">Given by ${esc(x.given || '-')} · confirmed by ${esc(x.conf || '-')}</div>` : ''}<div class="by">✎ ${stamp(x)}</div>`;
+  return `<span title="${esc(String(x.code || '').split('//').map(iataTxt).filter(Boolean).join(' | '))}">${esc(p === 'lc' ? `${x.code} · ${x.time} · ${x.reason}` : `FIDS ${x.code} · ${x.time} · ${x.text}`)}</span> ${tick}${p === 'lc' && (x.given || x.conf) ? `<div class="sm">Given by ${esc(x.given || '-')} · confirmed by ${esc(x.conf || '-')}</div>` : ''}<div class="by">✎ ${stamp(x)}</div>`;
 }
 function delayDlg(id) {
   const f = S.func, d = id ? S.delays.find(x => x._id === id) : null, mine = partOf(f), oth = partOf(f === 'LC' ? 'FIC' : 'LC'), p = (d && d[mine]) || {};
   const flts = ((S.dfs && S.dfs.flights) || []).map(fName);
   const fields = [];
   if (!d) fields.push({ k: 'flt', label: 'Flight', req: 1, list: flts, ph: 'e.g. QR1189' });
-  if (f === 'LC') fields.push({ k: 'code', label: 'Delay code(s)', req: 1, val: p.code, ph: '93//89' }, { k: 'time', label: 'Delay time', req: 1, val: p.time, ph: '0035//0010' }, { k: 'reason', label: 'Reason', req: 1, val: p.reason, ph: 'LATE ARR // ATC' },
+  if (f === 'LC') fields.push({ k: 'code', label: 'IATA delay code(s), several joined with //', req: 1, val: p.code, ph: '93//89', list: iataList() }, { k: 'time', label: 'Delay time', req: 1, val: p.time, ph: '0035//0010' }, { k: 'reason', label: 'Reason', req: 1, val: p.reason, ph: 'LATE ARR // ATC' },
     { k: 'given', label: 'Delay given by (airline)', req: 1, val: p.given, ph: 'e.g. QR station manager' }, { k: 'conf', label: 'Confirmed by (SGS)', req: 1, val: p.conf, list: dmOn(d ? d.shift : S.shift).map(x => 'TRC DM ' + x.st.name), ph: 'e.g. TRC DM Ahmed' }, { k: 'mvt', label: 'MVT sent with this delay', type: 'check', val: p.mvt });
-  else fields.push({ k: 'code', label: 'Final delay code in FIDS', req: 1, val: p.code }, { k: 'time', label: 'Delay time', req: 1, val: p.time }, { k: 'text', label: 'FIDS text', req: 1, type: 'textarea', val: p.text }, { k: 'chg', label: 'Chargeable on SGS', type: 'check', val: p.chg });
+  else fields.push({ k: 'code', label: 'Final IATA delay code in FIDS', req: 1, val: p.code, ph: '93', list: iataList() }, { k: 'time', label: 'Delay time', req: 1, val: p.time }, { k: 'text', label: 'FIDS text', req: 1, type: 'textarea', val: p.text }, { k: 'chg', label: 'Chargeable on SGS', type: 'check', val: p.chg });
   fields.push(byField(p.by));
   const pre = d ? `<p class="sm" style="margin:0"><b>${esc(d.flt)}</b> · shift ${esc(d.shift)}</p><div class="al" style="margin:6px 0"><span class="dot ${d[oth] ? 'g' : ''}"></span><div class="sm"><b>${oth === 'lc' ? 'LC' : 'FIC'} part:</b> ${d[oth] ? esc(partTxt(d, oth)) + `<div class="mut">✎ ${stamp(d[oth])}</div>` : 'not entered yet'}</div></div>` : `<p class="mut sm" style="margin:0">Enter the ${f} part. If ${f === 'LC' ? 'FIC' : 'LC'} already logged this flight, your part is added to the same record.</p>`;
   fDlg(`${d ? 'Delay' : 'Add delay'} · ${f} part`, fields, async v => {
+    { const er = dlyCheck(v.code, v.time); if (er) throw new Error(er); }
+    v.code = v.code.split('//').map(c => iataNum(c) || c.trim()).join('//');
     setMe(v.by); const part = { ...v, at: nowStamp() }; delete part.flt;
     let doc = d; if (!doc) { const fl = v.flt.toUpperCase().replace(/\s+/g, ''); doc = S.delays.find(x => x.flt === fl) || { date: S.date, month: month(), shift: S.shift, flt: fl }; }
     const { _id, ...rest } = doc; const nid = _id || uid(); await Store.set('delay/' + nid, { ...rest, [mine]: part }); toast('Delay saved');
@@ -755,7 +758,7 @@ function fDlg(title, fields, onSave, o = {}) {
     if (x.type === 'textarea') return `<textarea id="${id}" ${req} ${ph}>${esc(x.val || '')}</textarea>`;
     if (x.type === 'check') return `<label class="ck"><input type="checkbox" id="${id}" ${x.val ? 'checked' : ''}> ${esc(x.label)}</label>`;
     if (x.type === 'select') return `<select id="${id}" ${req}>${x.opts.map(op => { const [v, t] = Array.isArray(op) ? op : [op, op]; return `<option value="${esc(v)}" ${String(v) === String(x.val || '') ? 'selected' : ''}>${esc(t)}</option>`; }).join('')}</select>`;
-    return `<input id="${id}" type="${x.type || 'text'}" ${req} ${ph} value="${esc(x.val || '')}" ${x.list ? `list="${id}-l"` : ''}>${x.list ? `<datalist id="${id}-l">${x.list.map(l => `<option value="${esc(l)}">`).join('')}</datalist>` : ''}`;
+    return `<input id="${id}" type="${x.type || 'text'}" ${req} ${ph} value="${esc(x.val || '')}" ${x.list ? `list="${id}-l"` : ''}>${x.list ? `<datalist id="${id}-l">${x.list.map(l => (Array.isArray(l) ? `<option value="${esc(l[0])}">${esc(l[1])}</option>` : `<option value="${esc(l)}">`)).join('')}</datalist>` : ''}`;
   };
   openDlg(`<h3 style="margin:0">${esc(title)}</h3>${o.pre || ''}<div class="fg1">${fields.map(x => x.type === 'hidden' ? `<input type="hidden" id="x-${x.k}" value="${esc(x.val || '')}">` : x.type === 'check' ? `<div class="f">${inp(x)}</div>` : `<div class="f"><label for="x-${x.k}">${esc(x.label)}</label>${inp(x)}</div>`).join('')}</div>
    <div class="row" style="justify-content:flex-end">${o.del ? '<button type="button" class="ghost" id="dDel" style="margin-inline-end:auto;color:var(--red)">Remove my part</button>' : ''}<button type="button" class="ghost" id="dCancel">Cancel</button><button class="p">${esc(o.ok || 'Save')}</button></div>`,
@@ -852,7 +855,7 @@ function vShift() {
   B.ho = `<div class="grid g2" style="margin:0"><div class="f"><label for="hoN">Handover notes for ${esc(SHN[ns])} ${esc(ns)}</label><textarea id="hoN" data-act="logf" data-f="notes" placeholder="Aircraft on ground, diversions, open issues">${esc(L.notes || '')}</textarea></div>
     <div class="f"><label for="hoP">Pending items</label><textarea id="hoP" data-act="logf" data-f="pending" placeholder="What the next shift must follow up">${esc(L.pending || '')}</textarea></div></div>
     <p class="mut sm" style="margin:0 0 8px">Only these two boxes go to the next shift. Everything else stays in this shift's record.</p>
-    ${L.handover && L.handover.done ? `<div class="row"><span class="okline">✓ Checked and handed over by ${stamp(L.handover)}</span><button class="sm ghost" data-act="hoUndo">Undo</button></div>` : `<button class="p" data-act="handover">Shift checked and handed over</button>${L.equipChk ? '' : ' <span class="sm warnt">Devices and vehicles not confirmed yet</span>'}`}`;
+    ${L.handover && L.handover.done ? `<div class="row"><span class="okline">✓ Checked and handed over by ${stamp(L.handover)}</span><button class="sm ghost" data-act="hoUndo">Undo</button></div>` : `<button class="p" data-act="stHandover">Shift checked and handed over</button>${L.equipChk ? '' : ' <span class="sm warnt">Devices and vehicles not confirmed yet</span>'}`}`;
   const tools = { dly: '<button class="sm p" data-act="dly">Add delay</button>', ev: '<button class="sm ghost" data-act="opsNormal">All ops normal</button><button class="sm p" data-act="addEv">Add event</button>', ot: '<button class="sm ghost" data-act="addAtt">Attendance</button><button class="sm ghost" data-act="keepPrev">Keep staff from previous shift</button><button class="sm p" data-act="addOT">Add overtime</button>', eq: '<button class="sm ghost" data-act="eqAdd">Add item</button>' };
   const due = isAdmin() && S.trn ? trnDue(30) : [], dEx = due.filter(x => x.n < 0).length;
   const adminBar = due.length ? `<div class="banner" style="margin-bottom:12px">⏰ Admin reminder: ${dEx} licence/DG item${dEx === 1 ? '' : 's'} expired and ${due.length - dEx} due within 30 days. <a href="#kpi" data-act="kpiTab" data-k="due">Open admin analytics</a></div>` : '';
@@ -1939,11 +1942,11 @@ document.addEventListener('click', async ev => {
   } catch (e) { b.disabled = false; toast('Archive failed: ' + (e.message || e)); }
 });
 document.addEventListener('change', async ev => {
-  if (!ev.target || ev.target.id !== 'dsImp' || !isAdmin() || !AUTH) return;
+  if (!ev.target || !['dsImp', 'bkImp'].includes(ev.target.id) || !isAdmin()) return;
   const fi = ev.target.files[0]; if (!fi) return;
   try { const j = JSON.parse(await fi.text()), rows = (j.records || []).filter(r => r && r.coll && r.id && r.data && !(r.coll === 'users' && (r.data.hash || r.data.role === 'admin')));
     if (!rows.length) return toast('No records in this file');
-    openDlg(`<h3 style="margin:0">Import ${rows.length} records?</h3><p class="sm">From ${esc(fi.name)}${j.months ? ' · ' + esc(j.months.join(', ')) : ''}. Records with the same key are replaced. Passwords are never imported.</p><div class="row" style="justify-content:flex-end"><button type="button" class="ghost" id="dCancel">Cancel</button><button class="p">Import</button></div>`, async () => { toast('Importing…'); await Store.db.bulkPut(rows); Hist.idx = null; Hist.m = {}; Hist.p = {}; toast(rows.length + ' records imported'); subscribe(); });
+    openDlg(`<h3 style="margin:0">Import ${rows.length} records?</h3><p class="sm">From ${esc(fi.name)}${j.months ? ' · ' + esc(j.months.join(', ')) : ''}. Records with the same key are replaced. Passwords are never imported.</p><div class="row" style="justify-content:flex-end"><button type="button" class="ghost" id="dCancel">Cancel</button><button class="p">Import</button></div>`, async () => { toast('Importing…'); if (AUTH) await Store.db.bulkPut(rows); else for (const r of rows) await Store.rawSet(r.coll + '/' + r.id, r.data); Hist.idx = null; Hist.m = {}; Hist.p = {}; toast(rows.length + ' records imported'); subscribe(); });
   } catch (e) { toast('Not a data file: ' + (e.message || e)); } finally { ev.target.value = ''; }
 });
 { const _setupDs = VIEWS.setup; VIEWS.setup = () => { const h = _setupDs(); return isAdmin() ? h + storageCard() : h; }; }
@@ -2041,6 +2044,193 @@ function setupLang() {
 }
 setupLang();
 
+/* ---------- IATA standard delay codes (AHM 730): drop-down list and check on every delay entry ---------- */
+const IATA_DLY = [
+  ['06', 'OA', 'No gate/stand available due to own airline activity'], ['09', 'SG', 'Scheduled ground time less than declared minimum'],
+  ['11', 'PD', 'Late check-in, acceptance after deadline'], ['12', 'PL', 'Late check-in, congestion in check-in area'], ['13', 'PE', 'Check-in error, passenger and baggage'], ['14', 'PO', 'Oversales, booking errors'], ['15', 'PH', 'Boarding: discrepancies and paging, missing checked-in passenger'], ['16', 'PS', 'Commercial publicity / passenger convenience, VIP, press'], ['17', 'PC', 'Catering order: late or incorrect order to supplier'], ['18', 'PB', 'Baggage processing, sorting'], ['19', 'PW', 'Reduced mobility, boarding / deboarding of PRM'],
+  ['21', 'CD', 'Cargo documentation, errors'], ['22', 'CP', 'Cargo late positioning'], ['23', 'CC', 'Cargo late acceptance'], ['24', 'CI', 'Cargo inadequate packing'], ['25', 'CO', 'Cargo oversales, booking errors'], ['26', 'CU', 'Cargo late preparation in warehouse'], ['27', 'CE', 'Mail documentation, packing'], ['28', 'EL', 'Mail late positioning'], ['29', 'GU', 'Mail late acceptance'],
+  ['31', 'GD', 'Aircraft documentation late/inaccurate: weight and balance (loadsheet), general declaration, passenger manifest'], ['32', 'GL', 'Loading/unloading: bulky, special load, lack of loading staff'], ['33', 'GE', 'Loading equipment: lack of or breakdown, lack of operating staff'], ['34', 'GS', 'Servicing equipment: lack of or breakdown, lack of staff'], ['35', 'GC', 'Aircraft cleaning'], ['36', 'GF', 'Fuelling / defuelling, fuel supplier'], ['37', 'GB', 'Catering: late delivery or loading'], ['38', 'GU', 'ULD: lack of or serviceability'], ['39', 'GT', 'Technical equipment: lack of or breakdown, lack of staff (pushback)'],
+  ['41', 'TD', 'Aircraft defects'], ['42', 'TM', 'Scheduled maintenance, late release'], ['43', 'TN', 'Non-scheduled maintenance, special checks'], ['44', 'TS', 'Spares and maintenance equipment'], ['45', 'TA', 'AOG spares to be carried to another station'], ['46', 'TC', 'Aircraft change for technical reasons'], ['47', 'TL', 'Standby aircraft: lack of planned standby aircraft'], ['48', 'TV', 'Scheduled cabin configuration / version adjustments'],
+  ['51', 'DF', 'Damage during flight operations'], ['52', 'DG', 'Damage during ground operations'], ['55', 'ED', 'Departure control system failure'], ['56', 'EC', 'Cargo preparation / documentation system failure'], ['57', 'EF', 'Flight plans system failure'], ['58', 'EO', 'Other automated system failure'],
+  ['61', 'FP', 'Flight plan: late completion or change'], ['62', 'FF', 'Operational requirements: fuel, load alteration'], ['63', 'FT', 'Late crew boarding or departure procedures'], ['64', 'FS', 'Flight deck crew shortage'], ['65', 'FR', 'Flight deck crew special request'], ['66', 'FL', 'Late cabin crew boarding or departure procedures'], ['67', 'FC', 'Cabin crew shortage'], ['68', 'FA', 'Cabin crew error or special request'], ['69', 'FB', 'Captain request for security check'],
+  ['71', 'WO', 'Weather: departure station'], ['72', 'WT', 'Weather: destination station'], ['73', 'WR', 'Weather: en route or alternate'], ['75', 'WI', 'De-icing of aircraft'], ['76', 'WS', 'Removal of snow, ice, water or sand from airport'], ['77', 'WG', 'Ground handling impaired by adverse weather'],
+  ['81', 'AT', 'ATFM: ATC en-route demand / capacity'], ['82', 'AX', 'ATFM: ATC staff / equipment en route'], ['83', 'AE', 'ATFM: restriction at destination airport'], ['84', 'AW', 'ATFM: weather at destination'], ['85', 'AS', 'Mandatory security'], ['86', 'AG', 'Immigration, customs, health'], ['87', 'AF', 'Airport facilities: parking stands, ramp congestion, lighting, buildings'], ['88', 'AD', 'Restrictions at airport of destination'], ['89', 'AM', 'Restrictions at airport of departure, incl. ATS, start-up and pushback'],
+  ['91', 'RL', 'Load connection: awaiting load from another flight'], ['92', 'RT', 'Through check-in error'], ['93', 'RA', 'Aircraft rotation: late arrival of aircraft from another flight'], ['94', 'RS', 'Cabin crew rotation: awaiting cabin crew from another flight'], ['95', 'RC', 'Crew rotation: awaiting flight deck or entire crew from another flight'], ['96', 'RO', 'Operations control: re-routing, diversion, consolidation, aircraft change (not technical)'],
+  ['97', 'MI', 'Industrial action within own airline'], ['98', 'MO', 'Industrial action outside own airline'], ['99', 'MX', 'Other reason, not matching any code above']];
+const IATA_GRP = { '0': 'Airline internal', '1': 'Passenger and baggage', '2': 'Cargo and mail', '3': 'Aircraft and ramp handling', '4': 'Technical and aircraft equipment', '5': 'Damage and automated systems', '6': 'Flight operations and crewing', '7': 'Weather', '8': 'ATFM, airport and governmental', '9': 'Reactionary and miscellaneous' };
+const IATA_BY = {}; IATA_DLY.forEach(([n, a, t]) => { IATA_BY[n] = { n, a, t }; if (!IATA_BY[a]) IATA_BY[a] = { n, a, t }; });
+/* "93", "93A", "RA" or "93 RA" → the numeric code, or null if it is not an IATA code. Airline internal codes 00-05 are accepted. */
+function iataNum(c) {
+  const s = String(c || '').trim().toUpperCase(); if (!s) return null;
+  const m = s.match(/^(\d{2})[A-Z]?(\s+[A-Z]{2})?$/); if (m) return IATA_BY[m[1]] || /^0[0-5]$/.test(m[1]) ? m[1] : null;
+  return /^[A-Z]{2}$/.test(s) && IATA_BY[s] ? IATA_BY[s].n : null;
+}
+const iataTxt = c => { const n = iataNum(c), r = n && IATA_BY[n]; return r ? `${r.n} ${r.a} · ${r.t}` : (n ? n + ' · airline internal code' : ''); };
+const iataList = () => IATA_DLY.map(([n, a, t]) => [n, `${n} ${a} · ${t}`]);
+/* minutes from "0035", "00:35", "35" or "1h05"; several values joined with // */
+function dlyMins(t) { return String(t || '').split('//').map(x => x.trim()).filter(Boolean).map(x => { let m; if ((m = x.match(/^(\d{1,2})[:h.](\d{2})$/i))) return +m[1] * 60 + +m[2]; if ((m = x.match(/^(\d{2})(\d{2})$/))) return +m[1] * 60 + +m[2]; if ((m = x.match(/^\d{1,3}$/))) return +x; return 0; }); }
+/* check codes and times of one delay part; returns an error text or '' */
+function dlyCheck(code, time) {
+  const cs = String(code || '').split('//').map(x => x.trim()).filter(Boolean), ts = String(time || '').split('//').map(x => x.trim()).filter(Boolean);
+  if (!cs.length) return 'Enter the delay code';
+  const bad = cs.filter(c => !iataNum(c)); if (bad.length) return `"${bad.join(', ')}" is not an IATA delay code. Pick one from the list (e.g. 93 or 93//89)`;
+  if (ts.length && ts.length !== cs.length) return `${cs.length} code(s) but ${ts.length} time(s): give one time per code, e.g. 0035//0010`;
+  if (ts.some(t => !dlyMins(t)[0])) return 'Write each delay time as HHMM, e.g. 0035';
+  return '';
+}
+/* ---------- hand-over data-quality check: the shift is not closed while key entries are missing ---------- */
+function hoProblems(sh = S.shift, f = S.func) {
+  const L = logOf(sh, f), mine = partOf(f), block = [], warn = [];
+  if (!L.takeover) block.push(['take', 'Take over was not confirmed at the start of the shift']);
+  delaysFor(sh).forEach(d => {
+    const p = d[mine];
+    if (!p) { block.push(['dly', `${d.flt}: ${f} part of the delay is missing`]); return; }
+    const er = dlyCheck(p.code, p.time); if (er) block.push(['dly', `${d.flt}: ${er}`]);
+    if (f === 'LC') { if (!String(p.given || '').trim()) block.push(['dly', `${d.flt}: "Delay given by (airline)" is blank`]); if (!String(p.conf || '').trim()) block.push(['dly', `${d.flt}: "Confirmed by (SGS)" is blank`]); if (!String(p.reason || '').trim()) block.push(['dly', `${d.flt}: delay reason is blank`]); }
+    else if (!String(p.text || '').trim()) block.push(['dly', `${d.flt}: FIDS text is blank`]);
+  });
+  if (!(L.events || []).length) block.push(['ev', 'No shift event recorded (use "All ops normal" if nothing happened)']);
+  if (!L.equipChk) block.push(['eq', 'Devices and vehicles not confirmed']);
+  if (f === 'LC') {
+    const al = allocOf(sh, f), un = shiftFlights(sh).filter(x => !String(fKey(x)).startsWith('TASK') && !(al.assign[fKey(x)] || []).length && !/CANX|XXLD|DIV/.test((al.fst || {})[fKey(x)] || ''));
+    if (un.length) warn.push(['team', `${un.length} flight(s) not allocated: ${un.slice(0, 6).map(fName).join(', ')}${un.length > 6 ? '…' : ''}`]);
+    if (!S.audits.some(a => a.shift === sh)) warn.push(['aud', 'No LC shift audit this shift']);
+  } else if (!Object.keys(allocOf(sh, f).duty || {}).length) warn.push(['team', 'FIC positions not set']);
+  const n = $('#hoN'), pe = $('#hoP'), notes = n ? n.value : L.notes, pend = pe ? pe.value : L.pending;
+  if (!String(notes || '').trim() && !String(pend || '').trim()) warn.push(['ho', 'Handover notes and pending items are both empty (write "Nil" if there is nothing)']);
+  return { block, warn };
+}
+async function doHandover(override) {
+  const L = logOf(), n = $('#hoN'), p = $('#hoP'); if (n) L.notes = n.value; if (p) L.pending = p.value;
+  L.handover = { done: true, by: me() || '-', at: nowStamp(), ...(override ? { override } : {}) }; await saveLog(L); toast('Handed over');
+}
+document.addEventListener('click', async ev => {
+  const b = ev.target.closest('[data-act="stHandover"]'); if (!b) return;
+  const { block, warn } = hoProblems();
+  if (!block.length && !warn.length) return doHandover();
+  const li = (x, c) => `<div class="al"><span class="dot ${c}"></span><div class="sm">${esc(x[1])} <a href="#st-${esc(x[0])}" data-act="stHoGo" data-k="${esc(x[0])}">go to step</a></div></div>`;
+  openDlg(`<h3 style="margin:0">${block.length ? 'Not ready to hand over' : 'Check before handing over'}</h3>
+    ${block.length ? `<p class="sm" style="margin:6px 0">Complete these first:</p>${block.map(x => li(x, 'r')).join('')}` : ''}
+    ${warn.length ? `<p class="sm" style="margin:10px 0 6px">Please check:</p>${warn.map(x => li(x, '')).join('')}` : ''}
+    ${block.length && isAdmin() ? `<div class="f" style="margin-top:10px"><label for="hoWhy">Admin: hand over anyway, reason</label><input id="hoWhy" placeholder="e.g. system was down, entered on paper"></div>` : ''}
+    <div class="row" style="justify-content:flex-end;margin-top:10px"><button type="button" class="ghost" id="dCancel">Back to the shift</button>${!block.length ? '<button class="p">Hand over anyway</button>' : isAdmin() ? '<button class="p">Hand over (admin)</button>' : ''}</div>`,
+    async () => { if (block.length) { const w = ($('#hoWhy') || {}).value || ''; if (!isAdmin()) throw new Error('Complete the red items first'); if (w.trim().length < 5) throw new Error('Write the reason'); return doHandover('admin: ' + w.trim() + ' · open: ' + block.map(x => x[1]).join('; ')); } return doHandover(warn.length ? 'checked: ' + warn.map(x => x[1]).join('; ') : ''); });
+});
+document.addEventListener('click', ev => {
+  const a = ev.target.closest('[data-act="stHoGo"]'); if (!a) return; ev.preventDefault(); const d = $('#dlg'); if (d.open) d.close();
+  const el = document.getElementById('st-' + a.dataset.k); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+});
+/* ---------- full backup (admin, any version) and change-log archive ---------- */
+const BK_COLLS = ['settings', 'dir', 'users', 'roster', 'training', 'adj', 'dfs', 'alloc', 'shiftlog', 'delay', 'ot', 'att', 'audit', 'issue', 'lead', 'prac', 'pwreq', 'req', 'flog', 'occ', 'ack', 'efile', 'fic', 'lcrep', 'changelog'];
+const LOG_KEEP = 3; // months of change log kept in the database
+async function allDocs(coll) {
+  if (!Store.db) { const d = Store.local(); return Object.keys(d).filter(k => k.startsWith(coll + '/') && k.split('/').length === 2).map(k => ({ id: k.split('/')[1], data: d[k] })); }
+  if (AUTH) return (await Store.db.rows(coll)).map(r => ({ id: r.id, data: r.data }));
+  return new Promise(res => { let u = null, done = false; const fin = v => { if (done) return; done = true; res(v); setTimeout(() => { try { u && u(); } catch (e) {} }, 0); };
+    u = Store.db.collection(coll).onSnapshot(q => fin(q.docs.map(d => ({ id: d.id, data: d.data() }))), () => fin([])); setTimeout(() => fin([]), 20000); });
+}
+async function fullBackup(btn) {
+  if (!dl) return toast('Downloads are not available in this view');
+  if (btn) btn.disabled = true; toast('Reading every record…');
+  try {
+    const recs = [];
+    for (const c of BK_COLLS) (await allDocs(c)).forEach(r => { let data = r.data; if (c === 'users') { if (r.id === 'admin' || (data || {}).role === 'admin') return; data = { ...data }; delete data.salt; delete data.hash; data.mustChange = true; } recs.push({ coll: c, id: r.id, data }); });
+    const name = `SGS_shift_backup_${todayISO()}.json`;
+    await dl.save({ filename: name, data: JSON.stringify({ app: 'sgs-shift', kind: 'backup', made: nowStamp(), records: recs }) });
+    await Store.rawSet('settings/backup', { last: new Date().toISOString(), at: nowStamp(), by: me() || (SESSION && SESSION.name) || '-', n: recs.length });
+    S.backup = { last: new Date().toISOString(), n: recs.length }; toast(`Backup saved: ${recs.length} records in ${name}`); render();
+  } catch (e) { toast('Backup failed: ' + (e.message || e)); } finally { if (btn) btn.disabled = false; }
+}
+const bkAgeH = () => S.backup && S.backup.last ? (Date.now() - Date.parse(S.backup.last)) / 3600e3 : Infinity;
+function backupCard() {
+  if (!isAdmin()) return '';
+  const h = bkAgeH(), cut = addMonths(todayISO().slice(0, 7), -LOG_KEEP);
+  return `<div class="card"><h2>Backup and restore <small>admins only</small></h2>
+    <p class="sm" style="margin:0 0 8px">${h === Infinity ? '<span class="warnt">No backup has been made from the app yet.</span>' : `Last backup ${esc(S.backup.at || '')} (${h < 48 ? Math.round(h) + ' h' : Math.round(h / 24) + ' days'} ago, ${esc(S.backup.n || '')} records).`} One file holds every record (passwords are never included). Keep it on your PC or OneDrive. A copy is also taken automatically every night.</p>
+    <div class="row"><button class="p" data-act="stBackup">Download full backup now</button><label class="sm" style="display:inline-flex"><input type="file" id="bkImp" accept=".json" hidden><span class="ghost" style="border:1px solid var(--line);border-radius:8px;padding:9px 14px;cursor:pointer">Restore / import a data file</span></label></div>
+    <h2 style="margin-top:16px">Change log archive</h2><p class="mut sm" style="margin:0 0 8px">The change log grows with every save. Entries older than ${LOG_KEEP} months (before ${esc(fmtD(cut + '-01').slice(2))}) can be saved to a file and removed from the database to keep the app fast.</p>
+    <button class="ghost" data-act="stLogArch">Archive change log before ${esc(fmtD(cut + '-01').slice(2))}</button></div>`;
+}
+document.addEventListener('click', async ev => {
+  const b = ev.target.closest('[data-act="stBackup"],[data-act="stLogArch"]'); if (!b || !isAdmin()) return;
+  if (b.dataset.act === 'stBackup') return fullBackup(b);
+  if (!dl) return toast('Downloads are not available in this view');
+  const cut = addMonths(todayISO().slice(0, 7), -LOG_KEEP); b.disabled = true; toast('Reading the change log…');
+  try {
+    const old = (await allDocs('changelog')).filter(r => (r.data.month || String(r.data.ts || '').slice(0, 7)) < cut); b.disabled = false;
+    if (!old.length) return toast('No change-log entries before ' + cut);
+    const name = `SGS_changelog_before_${cut}.json`;
+    await dl.save({ filename: name, data: JSON.stringify({ app: 'sgs-shift', kind: 'archive', made: nowStamp(), records: old.map(r => ({ coll: 'changelog', id: r.id, data: r.data })) }) });
+    openDlg(`<h3 style="margin:0">Remove ${old.length} old change-log entries?</h3><p class="sm">They were saved to <b>${esc(name)}</b>. Check the file is in your Downloads, then remove them from the database. You can import the file again at any time.</p><div class="row" style="justify-content:flex-end"><button type="button" class="ghost" id="dCancel">Keep them for now</button><button class="p">Remove from database</button></div>`,
+      async () => { if (AUTH) await Store.db.bulkDel(old.map(r => ({ coll: 'changelog', id: r.id }))); else for (const r of old) await Store.rawDel('changelog/' + r.id); toast(old.length + ' entries archived'); });
+  } catch (e) { b.disabled = false; toast('Archive failed: ' + (e.message || e)); }
+});
+{ const _setupBk = VIEWS.setup; VIEWS.setup = () => { const h = _setupBk(); return isAdmin() ? backupCard() + h : h; }; }
+{ const _shiftBk = VIEWS.shift; VIEWS.shift = () => { const h = _shiftBk(); return isAdmin() && S.backup !== undefined && bkAgeH() > 36 ? `<div class="banner" style="margin-bottom:12px">💾 No backup in the last ${bkAgeH() === Infinity ? 'days' : Math.round(bkAgeH()) + ' hours'}. <button class="sm p" data-act="stBackup">Download full backup now</button></div>` + h : h; }; }
+{ const _subBk = subscribe; subscribe = function () { _subBk(); Store.watchDoc('settings/backup', d => { S.backup = d || null; if (view === 'setup' || view === 'shift') render(); }); }; }
+/* ---------- Monthly management report (admin analytics tab): one page + Excel for the selected period ---------- */
+function mrepData(D) {
+  const N = NAMES(), ms = periodMonths();
+  const dl = D.delay.map(d => {
+    const lcC = String((d.lc || {}).code || '').split('//').map(x => x.trim()).filter(Boolean), lcT = dlyMins((d.lc || {}).time);
+    const ficC = String((d.fic || {}).code || '').split('//').map(x => x.trim()).filter(Boolean), ficT = dlyMins((d.fic || {}).time);
+    const pairs = (ficC.length ? ficC.map((c, i) => [c, ficT[i] || 0]) : lcC.map((c, i) => [c, lcT[i] || 0])).map(([c, m]) => [iataNum(c) || c.toUpperCase(), m]);
+    const mins = pairs.reduce((s, p) => s + p[1], 0);
+    return { date: d.date, shift: d.shift, flt: d.flt, al: String(d.flt || '').slice(0, 2).toUpperCase(), pairs, mins, chg: !!(d.fic && d.fic.chg), lcMiss: !d.lc, ficMiss: !d.fic, mvt: !!(d.lc && d.lc.mvt), given: !!(d.lc && d.lc.given), conf: !!(d.lc && d.lc.conf), std: pairs.every(p => IATA_BY[p[0]] || /^0[0-5]$/.test(p[0])) };
+  });
+  const byCode = {}, byGrp = {}, byAl = {};
+  dl.forEach(x => {
+    x.pairs.forEach(([c, m]) => { const r = byCode[c] = byCode[c] || { c, n: 0, m: 0 }; r.n++; r.m += m; const g = IATA_BY[c] ? IATA_GRP[c[0]] : 'Not an IATA code'; const q = byGrp[g] = byGrp[g] || { g, n: 0, m: 0 }; q.n++; q.m += m; });
+    const a = byAl[x.al] = byAl[x.al] || { al: x.al, n: 0, m: 0, chg: 0, chgM: 0 }; a.n++; a.m += x.mins; if (x.chg) { a.chg++; a.chgM += x.mins; }
+  });
+  const otBy = {}; D.ot.forEach(o => { const k = o.func + '|' + String(o.reason || '').split(' · ')[0]; const r = otBy[k] = otBy[k] || { func: o.func, reason: String(o.reason || '').split(' · ')[0] || '-', n: 0, m: 0 }; r.n++; r.m += +o.mins || 0; });
+  const attBy = {}; D.att.forEach(a => { const k = a.func + '|' + a.status; const r = attBy[k] = attBy[k] || { func: a.func, status: a.status, n: 0 }; r.n++; });
+  const perMonth = ms.map(m => { const dm = dl.filter(x => String(x.date || '').startsWith(m)); return { m, delays: dm.length, mins: dm.reduce((s, x) => s + x.mins, 0), chg: dm.filter(x => x.chg).length, chgM: dm.filter(x => x.chg).reduce((s, x) => s + x.mins, 0), otH: +otH(D.ot.filter(o => String(o.date || '').startsWith(m)).reduce((s, o) => s + (+o.mins || 0), 0)), absent: D.att.filter(a => String(a.date || '').startsWith(m) && ['NO SHOW', 'SICK LEAVE', 'SICK ON DUTY'].includes(a.status)).length, issues: D.issue.filter(i => String(i.date || '').startsWith(m)).length }; });
+  const logs = D.shiftlog, ho = logs.filter(l => l.handover && l.handover.done).length;
+  const q = { lcMiss: dl.filter(x => x.lcMiss).length, ficMiss: dl.filter(x => x.ficMiss).length, given: dl.filter(x => !x.lcMiss && !x.given).length, conf: dl.filter(x => !x.lcMiss && !x.conf).length, mvt: dl.filter(x => !x.lcMiss && !x.mvt).length, nonStd: dl.filter(x => !x.std).length, noHo: logs.length - ho };
+  const lc = staffStats(D, 'LC');
+  return { ms, N, dl, byCode: Object.values(byCode).sort((a, b) => b.m - a.m || b.n - a.n), byGrp: Object.values(byGrp).sort((a, b) => b.m - a.m), byAl: Object.values(byAl).sort((a, b) => b.m - a.m), ot: Object.values(otBy).sort((a, b) => b.m - a.m), att: Object.values(attBy).sort((a, b) => a.func.localeCompare(b.func) || b.n - a.n), perMonth, logs: logs.length, ho, q, lc,
+    flights: lc.reduce((s, r) => s + r.flights, 0), otMin: D.ot.reduce((s, o) => s + (+o.mins || 0), 0), chg: dl.filter(x => x.chg), mins: dl.reduce((s, x) => s + x.mins, 0) };
+}
+const hm = m => `${Math.floor(m / 60)}:${pad(Math.round(m % 60))}`;
+function mrepDoc(D) {
+  const R = mrepData(D), per = perLabel(R.ms), chgM = R.chg.reduce((s, x) => s + x.mins, 0);
+  const T = (head, rows) => `<table><thead><tr>${head.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.length ? rows.map(r => `<tr>${r.map(c => `<td>${esc(c)}</td>`).join('')}</tr>`).join('') : `<tr><td colspan="${head.length}">None in this period</td></tr>`}</tbody></table>`;
+  const tile = (n, t) => `<div class="mk"><b>${esc(n)}</b><span>${esc(t)}</span></div>`;
+  const body = `<style>.mr h2{font-size:15px;margin:18px 0 6px;border-bottom:2px solid #0b6e4f;padding-bottom:3px}.mr table{width:100%;border-collapse:collapse;font-size:12px}.mr th,.mr td{border:1px solid #cfd8dc;padding:4px 6px;text-align:left}.mr th{background:#eef3f2}.mk{display:inline-block;width:23%;margin:0 1% 8px 0;border:1px solid #cfd8dc;border-radius:6px;padding:6px 8px;vertical-align:top}.mk b{display:block;font-size:20px}.mk span{font-size:11px;color:#546e7a}.mr .n{color:#546e7a;font-size:11px}</style>
+  <div class="mr"><div style="display:flex;align-items:center;gap:12px"><img src="${BRAND.logoColor}" alt="SGS" style="height:38px"><div><h1 style="margin:0;font-size:19px">LC &amp; FIC monthly management report</h1><div class="n">${esc(per)} · generated ${esc(nowStamp())} · built from the shift system records</div></div></div>
+  <h2>1. At a glance</h2>
+  ${tile(R.ho + ' / ' + R.logs, 'Shifts handed over / recorded')}${tile(R.flights, 'LC flight assignments')}${tile(R.dl.length, 'Delays logged')}${tile(hm(R.mins), 'Total delay time (h:mm)')}
+  ${tile(R.chg.length, 'Delays chargeable on SGS')}${tile(hm(chgM), 'SGS chargeable delay (h:mm)')}${tile(otH(R.otMin), 'Overtime hours')}${tile(D.issue.length, 'Flight issues (LS delay, complaint, error)')}
+  ${R.ms.length > 1 ? `<h2>2. Month by month</h2>${T(['Month', 'Delays', 'Delay h:mm', 'SGS chargeable', 'SGS h:mm', 'OT hours', 'No show + sick', 'Flight issues'], R.perMonth.map(p => [fmtD(p.m + '-01').slice(2), p.delays, hm(p.mins), p.chg, hm(p.chgM), p.otH, p.absent, p.issues]))}` : ''}
+  <h2>${R.ms.length > 1 ? 3 : 2}. Delays by IATA group</h2>${T(['Group', 'Codes logged', 'Delay h:mm'], R.byGrp.map(g => [g.g, g.n, hm(g.m)]))}
+  <h2>${R.ms.length > 1 ? 4 : 3}. Top delay codes</h2>${T(['Code', 'Meaning', 'Times', 'Delay h:mm'], R.byCode.slice(0, 12).map(c => [c.c, IATA_BY[c.c] ? IATA_BY[c.c].a + ' · ' + IATA_BY[c.c].t : 'not an IATA code', c.n, hm(c.m)]))}
+  <p class="n">Final FIDS code and time are used when FIC entered them; otherwise the LC code and time.</p>
+  <h2>${R.ms.length > 1 ? 5 : 4}. Delays by airline</h2>${T(['Airline', 'Delays', 'Delay h:mm', 'SGS chargeable', 'SGS h:mm'], R.byAl.map(a => [a.al, a.n, hm(a.m), a.chg, hm(a.chgM)]))}
+  <h2>${R.ms.length > 1 ? 6 : 5}. SGS chargeable delays</h2>${T(['Date', 'Shift', 'Flight', 'Codes', 'h:mm'], R.chg.sort((a, b) => String(a.date).localeCompare(String(b.date))).map(x => [fmtD(x.date), x.shift || '', x.flt, x.pairs.map(p => p[0]).join('//'), hm(x.mins)]))}
+  <h2>${R.ms.length > 1 ? 7 : 6}. Overtime by reason</h2>${T(['Function', 'Reason', 'Entries', 'Hours'], R.ot.map(o => [o.func, o.reason, o.n, otH(o.m)]))}
+  <h2>${R.ms.length > 1 ? 8 : 7}. Attendance</h2>${T(['Function', 'Status', 'Count'], R.att.map(a => [a.func, a.status, a.n]))}
+  <h2>${R.ms.length > 1 ? 9 : 8}. LC workload and issues</h2>${T(['Staff', 'Flights', 'Workload', 'Issues', 'KPI score'], R.lc.filter(r => r.flights || r.issList.length).slice(0, 15).map(r => [r.name, r.flights, r.load, r.issList.length, r.score]))}
+  <h2>${R.ms.length > 1 ? 10 : 9}. Data quality</h2>${T(['Check', 'Count'], [['Delays without LC part', R.q.lcMiss], ['Delays without FIC part', R.q.ficMiss], ['LC part: "delay given by" blank', R.q.given], ['LC part: "confirmed by (SGS)" blank', R.q.conf], ['LC part: MVT not sent with the delay', R.q.mvt], ['Delay codes not in the IATA list', R.q.nonStd], ['Shift records not handed over', R.q.noHo]])}
+  </div>`;
+  const text = `LC & FIC monthly management report · ${per}\n\nShifts handed over: ${R.ho} of ${R.logs}\nLC flight assignments: ${R.flights}\nDelays logged: ${R.dl.length} (${hm(R.mins)} h)\nSGS chargeable: ${R.chg.length} (${hm(chgM)} h)\nOvertime: ${otH(R.otMin)} h\nFlight issues: ${D.issue.length}\n\nTop delay codes:\n${R.byCode.slice(0, 5).map(c => `  ${c.c} ${IATA_BY[c.c] ? IATA_BY[c.c].t : ''}: ${c.n} times, ${hm(c.m)} h`).join('\n') || '  none'}\n\nTop airlines by delay time:\n${R.byAl.slice(0, 5).map(a => `  ${a.al}: ${a.n} delays, ${hm(a.m)} h, SGS chargeable ${a.chg}`).join('\n') || '  none'}\n\nFull report attached.`;
+  const sheets = [
+    { name: 'Summary', rows: [['Item', 'Value'], ['Period', per], ['Shifts handed over', R.ho], ['Shift records', R.logs], ['LC flight assignments', R.flights], ['Delays logged', R.dl.length], ['Delay minutes', R.mins], ['SGS chargeable delays', R.chg.length], ['SGS chargeable minutes', chgM], ['Overtime hours', +otH(R.otMin)], ['Flight issues', D.issue.length]] },
+    { name: 'By month', rows: [['Month', 'Delays', 'Delay min', 'SGS chargeable', 'SGS min', 'OT hours', 'No show + sick', 'Flight issues'], ...R.perMonth.map(p => [p.m, p.delays, p.mins, p.chg, p.chgM, p.otH, p.absent, p.issues])] },
+    { name: 'Delay codes', rows: [['Code', 'Alpha', 'Meaning', 'Group', 'Times', 'Minutes'], ...R.byCode.map(c => [c.c, (IATA_BY[c.c] || {}).a || '', (IATA_BY[c.c] || {}).t || 'not an IATA code', IATA_BY[c.c] ? IATA_GRP[c.c[0]] : '', c.n, c.m])] },
+    { name: 'Delays by airline', rows: [['Airline', 'Delays', 'Minutes', 'SGS chargeable', 'SGS minutes'], ...R.byAl.map(a => [a.al, a.n, a.m, a.chg, a.chgM])] },
+    { name: 'All delays', rows: [['Date', 'Shift', 'Flight', 'Codes', 'Minutes', 'SGS chargeable', 'LC part', 'FIC part', 'MVT sent'], ...R.dl.map(x => [x.date, x.shift || '', x.flt, x.pairs.map(p => p[0]).join('//'), x.mins, x.chg ? 'Yes' : '', x.lcMiss ? 'missing' : 'yes', x.ficMiss ? 'missing' : 'yes', x.mvt ? 'Yes' : ''])] },
+    { name: 'Overtime', rows: [['Function', 'Reason', 'Entries', 'Hours'], ...R.ot.map(o => [o.func, o.reason, o.n, +otH(o.m)])] },
+    { name: 'Attendance', rows: [['Function', 'Status', 'Count'], ...R.att.map(a => [a.func, a.status, a.n])] },
+    { name: 'Data quality', rows: [['Check', 'Count'], ['Delays without LC part', R.q.lcMiss], ['Delays without FIC part', R.q.ficMiss], ['Delay given by blank', R.q.given], ['Confirmed by blank', R.q.conf], ['MVT not sent', R.q.mvt], ['Non-IATA codes', R.q.nonStd], ['Not handed over', R.q.noHo]] }];
+  return { title: 'LC & FIC monthly management report · ' + per, file: `SGS_LC_FIC_Monthly_Report_${R.ms[0]}${R.ms.length > 1 ? '_to_' + R.ms[R.ms.length - 1] : ''}`, body, text, sheets };
+}
+function mrepBody(D) {
+  lastDoc = mrepDoc(D);
+  const mail = `mailto:?subject=${encodeURIComponent(lastDoc.title + ' · SGS JED')}&body=${encodeURIComponent(lastDoc.text + '\n\n(Attach the downloaded file before sending.)')}`;
+  return `<div class="card"><h2>Monthly management report <small>pick Month, Quarter or Custom above</small></h2><div class="row"><button class="p" data-act="dlHtml">Download print-ready (.html → PDF)</button><button class="ghost" data-act="dlXlsx">Download Excel (.xlsx)</button><button class="ghost" data-act="copyTxt">Copy email text</button><a class="btnl g" href="${esc(mail)}">Open in mail</a></div></div>
+    <div class="paper" data-noar><div class="doc" style="padding:18px">${lastDoc.body}</div></div>`;
+}
 /* ---------- routing & boot ---------- */
 const route = () => { let h = location.hash.slice(1); h = ALIAS[h] || h; view = VIEWS[h] ? h : 'shift'; render(); };
 window.addEventListener('hashchange', route);
