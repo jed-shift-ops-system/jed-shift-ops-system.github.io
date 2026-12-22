@@ -2123,7 +2123,7 @@ document.addEventListener('click', ev => {
   const el = document.getElementById('st-' + a.dataset.k); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
 });
 /* ---------- full backup (admin, any version) and change-log archive ---------- */
-const BK_COLLS = ['settings', 'dir', 'users', 'roster', 'training', 'adj', 'dfs', 'alloc', 'shiftlog', 'delay', 'ot', 'att', 'audit', 'issue', 'lead', 'prac', 'pwreq', 'req', 'flog', 'occ', 'ack', 'efile', 'fic', 'lcrep', 'scan', 'changelog'];
+const BK_COLLS = ['settings', 'dir', 'users', 'roster', 'training', 'adj', 'dfs', 'alloc', 'shiftlog', 'delay', 'ot', 'att', 'audit', 'issue', 'lead', 'prac', 'pwreq', 'req', 'flog', 'occ', 'ack', 'efile', 'fic', 'lcrep', 'scan', 'tripfile', 'fsurvey', 'changelog'];
 const LOG_KEEP = 3; // months of change log kept in the database
 async function allDocs(coll) {
   if (!Store.db) { const d = Store.local(); return Object.keys(d).filter(k => k.startsWith(coll + '/') && k.split('/').length === 2).map(k => ({ id: k.split('/')[1], data: d[k] })); }
@@ -2622,6 +2622,57 @@ document.addEventListener('click', ev => {
 { const _sb = tfSupBlock; tfSupBlock = function () { let h = _sb(); (S.trips || []).forEach(t => { const p = tfHoOpen(t), q = (t.ho || []).slice(-1)[0];
   const tag = p ? `<span class="tag am">⇄ to ${esc(p.toName)}, not confirmed</span>` : q && q.st === 'queried' ? `<span class="tag bad">⇄ handover queried</span>` : t.next ? `<span class="tag">→ ${esc(t.nextName)} planned</span>` : '';
   if (tag) h = h.replace(`data-act="stTfSup" data-k="${esc(t.fkey)}"`, `data-act="stTfSup" data-k="${esc(t.fkey)}" data-x="1"`).replace(new RegExp(`(<b>${esc(t.flt).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}</b> · [^<]*)`), `$1 ${tag}`); }); return h; }; }
+/* ---------- Ramp and Basement: hidden admin-only tabs while they are being built ----------
+   Questionnaire answers recorded by the admin: fsurvey/{id} { fn: 'RAMP'|'BSMT', name, prn, shift, date, a: { q1..q17, ticks[] }, by, at } */
+const FN_DRAFT = {
+  RAMP: { name: 'Ramp', area: 'areas, gates or stands', unit: 'flight or stand', ticks: ['Staff attendance, absence, late, sick on duty', 'Overtime and who stayed from the previous shift', 'Team and staff allocation per flight or per stand', 'Flight times: on-block, off-block, first/last bag, door close', 'Delays caused by Ramp, with codes and minutes', 'GSE / equipment issued, unserviceable, damaged', 'Vehicles and keys handed over', 'Radios and devices handed over', 'Aircraft or GSE damage, incidents, near misses', 'Safety checks (FOD walk, chocks and cones, briefing)', 'Airline complaints or remarks', 'Loading problems (wrong position, offload, hold mismatch with LC)', 'Handover notes and pending items'] },
+  BSMT: { name: 'Basement', area: 'make-up areas, belts, chutes or carousels', unit: 'belt or flight', ticks: ['Staff attendance, absence, late, sick on duty', 'Overtime and who stayed from the previous shift', 'Staff allocation per belt, chute or flight', 'Make-up open and close times per flight', 'Bag counts per flight (loaded, rush, offloaded, short-shipped)', 'Mishandled or left-behind bags, with tag numbers', 'Transfer bags and connections missed', 'ULDs and carts used, damaged or missing', 'Belt or BHS faults and downtime, with the call to maintenance', 'Security or screening holds, unattended bags', 'Delays caused by baggage, with codes and minutes', 'Airline complaints or remarks', 'Handover notes and pending items'] }
+};
+const FN_Q = fn => { const d = FN_DRAFT[fn]; return [
+  ['Your shift today', [`Which ${d.area} do you cover in one shift?`, 'How many staff, teams and leads report to you (normal / peak)?', 'Who do you take over from and hand over to (role)?']],
+  ['What you record each shift now', ['Where do you record it (paper, Excel, WhatsApp, email, other system)? Other items?', 'Which of these take you the most time?', 'Which are asked for later (by whom, how often) and hard to find?', 'Forms or sheets collected (names)']],
+  ['Handover', ['What must the next supervisor know at handover?', `Do staff hand a ${d.unit} over mid-task? What goes wrong?`, 'Should staff confirm their allocation and log their own tasks (phase 2), or only the supervisor?']],
+  ['Reports and review', ['Which reports do you send (shift/day/month) and to whom?', 'What do you want on one screen at the start of your shift?', 'What figures do you want to review weekly or monthly?', 'Which items need a manager\'s approval today?']],
+  ['What you want from the system', ['The three things that would save the most time', 'Anything NOT wanted in the system, or that must stay private?', 'Work PC, phone or both on shift? SGS network on them?', 'Other comments']]]; };
+const FN_DOC = 'https://claude.ai/artifact/MmAGrtthpfSEmiQCiJgk3S';
+let fnSurvey = null;
+function vFnDraft(fn) {
+  if (!isAdmin()) return `<div class="card"><p class="mut">This page is not available yet.</p></div>`;
+  if (!fnSurvey) { fnSurvey = []; Store.watchQuery('fsurvey', 'kind', 'fsurvey', d => { fnSurvey = d; if (view === 'ramp' || view === 'basement') render(); }); }
+  const d = FN_DRAFT[fn], rows = (fnSurvey || []).filter(r => r.fn === fn).sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  const cnt = {}; rows.forEach(r => (r.a.ticks || []).forEach(t => cnt[t] = (cnt[t] || 0) + 1));
+  return `<section class="hero"><div><p>FAL Ramp department · draft</p><h1>${esc(d.name)}</h1><p class="sm">Hidden: only admins see this tab until it is built and switched on for the ${esc(d.name)} supervisors.</p></div></section>
+  <div class="card"><h2>1 · Questionnaire<span class="r"><a class="sm" href="${FN_DOC}" target="_blank" rel="noopener">Open the printable questionnaire</a></span></h2>
+    <p class="sm">Each ${esc(d.name)} supervisor answers Part ${fn === 'RAMP' ? 'A' : 'B'}. Record their answers here so they are kept with the system and counted below.</p>
+    <button class="sm p" data-act="fnAns" data-fn="${fn}">Record a supervisor's answers</button></div>
+  <div class="card"><h2>2 · What they record today <small>${rows.length} answer${rows.length === 1 ? '' : 's'}</small></h2>
+    ${rows.length ? d.ticks.map(t => `<div class="ev"><div style="flex:1">${esc(t)}</div><b>${cnt[t] || 0} / ${rows.length}</b></div>`).join('') : '<p class="mut">No answers recorded yet.</p>'}</div>
+  <div class="card"><h2>3 · Answers</h2>${rows.map(r => `<details class="ev" style="display:block"><summary><b>${esc(r.name)}</b> ${esc(r.prn || '')} · shift ${esc(r.shift || '-')} · ${esc(fmtD(r.date))}</summary>
+    ${FN_Q(fn).map(([h, qs], gi) => `<h4 style="margin:8px 0 2px">${esc(h)}</h4>${qs.map((q, qi) => (r.a['q' + gi + '_' + qi] ? `<div class="sm"><b>${esc(q)}</b><br>${esc(r.a['q' + gi + '_' + qi])}</div>` : '')).join('')}${gi === 1 && (r.a.ticks || []).length ? `<div class="sm">Records: ${esc(r.a.ticks.join(' · '))}</div>` : ''}`).join('')}
+    <div class="by">Recorded by ${esc(r.by)} · ${esc(r.at)}</div><button class="sm ghost" data-act="fnAns" data-fn="${fn}" data-id="${esc(r._id)}">Edit</button></details>`).join('') || '<p class="mut">Nothing yet.</p>'}</div>
+  <div class="card"><h2>4 · To build after the review</h2><p class="sm mut">Entries, checklists, handover and reports for ${esc(d.name)} will be designed from these answers, the same way as LC and FIC (shift record, team, events, attendance and OT, handover, reports). Nothing here is shown to other supervisors yet.</p></div>`;
+}
+VIEWS.ramp = () => vFnDraft('RAMP'); VIEWS.basement = () => vFnDraft('BSMT');
+function fnAnsDlg(fn, id) {
+  const d = FN_DRAFT[fn], r = id ? (fnSurvey || []).find(x => x._id === id) : null, a = (r && r.a) || {};
+  openDlg(`<h3 style="margin:0">${esc(d.name)} questionnaire · answers</h3><div class="fg1">
+    <div class="f"><label for="fnN">Supervisor name</label><input id="fnN" required value="${esc(r ? r.name : '')}"></div>
+    <div class="f"><label for="fnP">PRN</label><input id="fnP" value="${esc(r ? r.prn : '')}" placeholder="8 digits"></div>
+    <div class="f"><label for="fnS">Usual shift</label><select id="fnS">${['', 'A', 'B', 'C'].map(s => `<option ${r && r.shift === s ? 'selected' : ''}>${s}</option>`).join('')}</select></div>
+    ${FN_Q(fn).map(([h, qs], gi) => `<h4 style="margin:10px 0 0">${esc(h)}</h4>${gi === 1 ? `<div class="f"><label>Tick what they record today</label>${d.ticks.map((t, i) => `<label class="ck"><input type="checkbox" class="fnT" value="${esc(t)}" ${(a.ticks || []).includes(t) ? 'checked' : ''}> ${esc(t)}</label>`).join('')}</div>` : ''}${qs.map((q, qi) => `<div class="f"><label for="fnq${gi}_${qi}">${esc(q)}</label><textarea id="fnq${gi}_${qi}" rows="2">${esc(a['q' + gi + '_' + qi] || '')}</textarea></div>`).join('')}`).join('')}
+  </div><div class="row" style="justify-content:flex-end"><button type="button" class="ghost" id="dCancel">Cancel</button><button class="p">Save answers</button></div>`, async () => {
+    const name = $('#fnN').value.trim(); if (!name) throw new Error('Write the supervisor name');
+    const prn = $('#fnP').value.trim(); if (prn && !/^\d{8}$/.test(prn)) throw new Error('PRN is 8 digits');
+    const A = { ticks: [...document.querySelectorAll('#dlg .fnT')].filter(x => x.checked).map(x => x.value) };
+    document.querySelectorAll('#dlg textarea[id^="fnq"]').forEach(t => { if (t.value.trim()) A[t.id.slice(2)] = t.value.trim(); });
+    await Store.set('fsurvey/' + (id || uid()), { kind: 'fsurvey', fn, name, prn, shift: $('#fnS').value, date: r ? r.date : S.date, a: A, by: me() || SESSION.name, at: nowStamp() });
+    toast('Answers saved');
+  });
+}
+document.addEventListener('click', ev => { const b = ev.target.closest('[data-act="fnAns"]'); if (b && isAdmin()) fnAnsDlg(b.dataset.fn, b.dataset.id); });
+/* nav links: admins only */
+(() => { const nav = $('#nav'); if (!nav || $('#navRamp')) return; nav.insertAdjacentHTML('beforeend', '<a href="#ramp" id="navRamp" hidden title="Being built: admins only">Ramp · draft</a><a href="#basement" id="navBsmt" hidden title="Being built: admins only">Basement · draft</a>'); })();
+for (const k of Object.keys(VIEWS)) { const f0 = VIEWS[k]; VIEWS[k] = () => { ['#navRamp', '#navBsmt'].forEach(q => { const e = $(q); if (e) e.hidden = !isAdmin(); }); return f0(); }; }
 /* ---------- routing & boot ---------- */
 const route = () => { let h = location.hash.slice(1); h = ALIAS[h] || h; view = VIEWS[h] ? h : 'shift'; render(); };
 window.addEventListener('hashchange', route);
