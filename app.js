@@ -2535,6 +2535,93 @@ function tfSupBlock() {
 }
 { const _sc = scanCard; scanCard = function () { const h = _sc(); const tb = tfSupBlock(); return tb ? h.replace('<p class="mut sm" style="margin:6px 0 0">Supervisors and admins only.', tb + '<p class="mut sm" style="margin:6px 0 0">Supervisors and admins only.') : h; }; }
 { const _subTf = subscribe; subscribe = function () { _subTf(); Store.watchQuery('tripfile', 'date', S.date, d => { S.trips = d; if (view === 'shift' || view === 'me') render(); }); }; }
+
+/* ---------- Agent-to-agent handover of a live flight (trip file) ----------
+   t.next / t.nextName: who the supervisor planned to take over.  t.ho[]: handover messages
+   { id, from, fromName, to, toName, at, done, pend, given[], givenTxt, left[], leftTxt, st: pending|accepted|queried, ans, ansAt } */
+const tfStaffList = (func, not) => staffOf(func).map(s => s.id).filter((v, i, a) => v && v !== not && a.indexOf(v) === i && !String(v).startsWith('X-')).map(id => [id, sn(id) || id]).sort((a, b) => String(a[1]).localeCompare(String(b[1])));
+const tfHoOpen = t => t && (t.ho || []).find(h => h.st === 'pending');
+const tfMineOwn = t => !t || !t.owner || t.owner === SESSION.prn;
+function tfHoHtml(h) {
+  const L = (a, txt) => [...(a || []), ...(txt ? [txt] : [])];
+  return `<div class="ev" style="display:block"><b>${esc(h.fromName)} → ${esc(h.toName)}</b> <span class="tag ${h.st === 'accepted' ? 'ok' : h.st === 'queried' ? 'bad' : 'am'}">${h.st === 'accepted' ? 'Taken over' : h.st === 'queried' ? 'Queried' : 'Waiting for confirmation'}</span> <span class="mut sm">${esc(h.at)}</span>
+    <div class="sm"><b>Completed:</b> ${esc(h.done || '-')}</div><div class="sm"><b>Pending:</b> ${esc(h.pend || '-')}</div>
+    <div class="sm"><b>Documents handed over:</b> ${esc(L(h.given, h.givenTxt).join(' · ') || '-')}</div><div class="sm"><b>Remaining documents:</b> ${esc(L(h.left, h.leftTxt).join(' · ') || '-')}</div>
+    ${h.ans ? `<div class="sm ${h.st === 'queried' ? 'warnt' : 'okline'}"><b>${esc(h.toName)}:</b> ${esc(h.ans)} <span class="mut">${esc(h.ansAt || '')}</span></div>` : ''}</div>`;
+}
+async function tfSave(t, patch, act, note) { const { _id, ...r } = t; const rec = { ...r, ...patch, log: [...(r.log || []), { at: nowStamp(), by: tfBy(), role: SESSION.role, act, note }] }; await Store.set('tripfile/' + _id, rec); return rec; }
+/* agent: hand over */
+function tfHoDlg(k, sh, func, flt) {
+  const t = tfOf(k), sc = tfScans(k), have = [...new Set(sc.map(s => s.cat))], left = SCAN_CAT.filter(c => !have.includes(c) && !['Audit evidence', 'Handover / log', 'Other', 'Delay evidence'].includes(c));
+  const ppl = tfStaffList(func, SESSION.prn), def = t && t.next;
+  openDlg(`<h3 style="margin:0">Hand over ${esc(flt)}</h3><p class="sm mut" style="margin:4px 0">The other agent confirms before the flight becomes theirs. Your supervisor sees this message.</p>
+    <div class="fg1"><div class="f"><label for="hoTo">Taken over by</label><select id="hoTo" required><option value="">Choose the agent</option>${ppl.map(([id, n]) => `<option value="${esc(id)}" ${id === def ? 'selected' : ''}>${esc(n)}${id === def ? ' (planned by supervisor)' : ''}</option>`).join('')}</select></div>
+    <div class="f"><label for="hoDone">Completed tasks</label><textarea id="hoDone" required placeholder="e.g. LDM/CPM sent, final loadsheet signed by captain, MVT AD sent"></textarea></div>
+    <div class="f"><label for="hoPend">Pending tasks</label><textarea id="hoPend" required placeholder="e.g. LMC for 2 late pax, send MVT after doors closed"></textarea></div>
+    <div class="f"><label>Documents handed over</label>${have.map((c, i) => `<label class="ck"><input type="checkbox" id="hoG${i}" value="${esc(c)}" checked> ${esc(c)}</label>`).join('') || '<p class="sm mut">No documents scanned yet.</p>'}<input id="hoGt" placeholder="Others handed over by hand (optional)"></div>
+    <div class="f"><label>Remaining documents</label>${left.map((c, i) => `<label class="ck"><input type="checkbox" id="hoL${i}" value="${esc(c)}"> ${esc(c)}</label>`).join('')}<input id="hoLt" placeholder="Other documents still to come (optional)"></div></div>
+    <div class="row" style="justify-content:flex-end"><button type="button" class="ghost" id="dCancel">Cancel</button><button class="p">Send handover</button></div>`, async () => {
+    const to = $('#hoTo').value, done = $('#hoDone').value.trim(), pend = $('#hoPend').value.trim();
+    if (!to) throw new Error('Choose who takes over'); if (done.length < 3 || pend.length < 2) throw new Error('Fill in completed and pending tasks (write "none" if nothing is pending)');
+    const pick = p => [...document.querySelectorAll(`#dlg input[id^="${p}"][type=checkbox]`)].filter(x => x.checked).map(x => x.value);
+    const h = { id: uid(), from: SESSION.prn, fromName: SESSION.name, to, toName: sn(to) || to, at: nowStamp(), done, pend, given: pick('hoG'), givenTxt: $('#hoGt').value.trim(), left: pick('hoL'), leftTxt: $('#hoLt').value.trim(), st: 'pending' };
+    const cur = t || await tfTouch(k, sh, func, flt, 'open', 'Trip file opened'), t2 = tfOf(k) || { ...cur, _id: tfId(k) };
+    await tfSave(t2, { ho: [...(t2.ho || []), h] }, 'handover', `Handover to ${h.toName}`); toast('Handover sent to ' + h.toName);
+  });
+}
+/* receiving agent: confirm or query */
+function tfHoAnsDlg(k) {
+  const t = tfOf(k), h = tfHoOpen(t); if (!h) return;
+  openDlg(`<h3 style="margin:0">Handover · ${esc(t.flt)}</h3>${tfHoHtml(h)}
+    <div class="fg1"><div class="f"><label for="hoAns">Your confirmation of what is pending (or what is unclear)</label><textarea id="hoAns" placeholder="e.g. Received FLIR and loadsheet; will send LMC and MVT"></textarea></div></div>
+    <div class="row" style="justify-content:flex-end;flex-wrap:wrap"><button type="button" class="ghost" id="dCancel">Later</button><button type="button" class="ghost" id="hoQ" style="color:var(--red)">Query, don't take over yet</button><button class="p">Confirm and take over</button></div>`, async () => {
+    const ans = $('#hoAns').value.trim(); if (ans.length < 3) throw new Error('Confirm the pending items in a few words');
+    await tfSave(t, { ho: t.ho.map(x => x.id === h.id ? { ...x, st: 'accepted', ans, ansAt: nowStamp() } : x), owner: h.to, ownerName: h.toName, next: '', nextName: '' }, 'takeover', `${h.toName} took over: ${ans}`); toast('The flight is now yours');
+  });
+  $('#hoQ').onclick = async () => { const ans = $('#hoAns').value.trim(); if (ans.length < 5) return toast('Write what is unclear first');
+    await tfSave(t, { ho: t.ho.map(x => x.id === h.id ? { ...x, st: 'queried', ans, ansAt: nowStamp() } : x) }, 'hoquery', `${h.toName} queried the handover: ${ans}`); $('#dlg').close(); toast('Query sent back'); };
+}
+/* hooks into the agent page */
+{ const _tm = tfMine; tfMine = function (f, sh, func) {
+  if (!isStaff()) return ''; const t = tfOf(f.k); let x = _tm(f, sh, func);
+  if (t && t.owner && t.owner !== SESSION.prn) return `<div class="sm mut" style="margin-top:4px">Trip file: handed over to ${esc(t.ownerName)}</div>`;
+  const h = tfHoOpen(t), q = t && (t.ho || []).slice().reverse().find(z => z.st === 'queried' && z.from === SESSION.prn);
+  if (h) x += `<div class="sm am" style="margin-top:2px">⇄ Handover to ${esc(h.toName)} waiting for confirmation</div>`;
+  else if (q && !(t.ho || []).some(z => z.st === 'accepted' && z.at > q.at)) x += `<div class="sm warnt">⇄ ${esc(q.toName)} queried your handover: ${esc(q.ans)}</div>`;
+  if (t && t.next && !h) x += `<div class="sm">Supervisor plan: ${esc(t.nextName)} takes over this flight</div>`;
+  return x; }; }
+{ const _tb = tfBtn; tfBtn = function (f, sh, func) {
+  if (!isStaff()) return ''; const t = tfOf(f.k);
+  if (t && t.owner && t.owner !== SESSION.prn) return `<button class="sm ghost" data-act="stTfOpen" data-k="${esc(f.k)}">Trip file</button>`;
+  const live = !t || t.status === 'open' || t.status === 'returned';
+  return _tb(f, sh, func) + (live && !tfHoOpen(t) ? `<button class="sm ghost" data-act="stTfHo" data-k="${esc(f.k)}" data-sh="${sh}" data-flt="${esc(f.flt)}">⇄ Hand over</button>` : ''); }; }
+/* flights handed over to me that are not in my allocation */
+function tfToMe() {
+  if (!isStaff()) return '';
+  const mine = (S.trips || []).filter(t => tfHoOpen(t) && tfHoOpen(t).to === SESSION.prn || t.owner === SESSION.prn && !myDay(SESSION.prn, t.func).some(d => d.fl.some(f => f.k === t.fkey)));
+  if (!mine.length) return '';
+  return `<div class="card"><h2>Flights handed over to you <small>${mine.length}</small></h2>${mine.map(t => { const h = tfHoOpen(t), f = { k: t.fkey, flt: t.flt };
+    return `<div class="ev" style="align-items:flex-start"><div style="flex:1"><b>${esc(t.flt)}</b> ${tfChip(t)}${h && h.to === SESSION.prn ? `<div class="sm am">⇄ From ${esc(h.fromName)} · waiting for you to confirm</div>` : tfMine(f, t.shift, t.func)}</div>
+      <div class="row" style="gap:6px;flex-wrap:wrap">${h && h.to === SESSION.prn ? `<button class="sm p" data-act="stTfHoAns" data-k="${esc(t.fkey)}">Read and confirm</button>` : tfBtn(f, t.shift, t.func)}</div></div>`; }).join('')}</div>`;
+}
+{ const _vm = vMe; vMe = function () { const h = _vm(), c = tfToMe(); return c ? h.replace('<div class="card"><h2>My requests', c + '<div class="card"><h2>My requests') : h; }; }
+document.addEventListener('click', ev => {
+  const b = ev.target.closest('[data-act="stTfHo"],[data-act="stTfHoAns"],[data-act="stTfNext"]'); if (!b) return; const k = b.dataset.k;
+  if (b.dataset.act === 'stTfHo') return tfHoDlg(k, b.dataset.sh || S.shift, SESSION.func || S.func, b.dataset.flt);
+  if (b.dataset.act === 'stTfHoAns') return tfHoAnsDlg(k);
+  if (b.dataset.act === 'stTfNext') { const t = tfOf(k); $('#dlg').close(); setTimeout(() => fDlg('Who takes over ' + t.flt + '?', [{ k: 'to', label: 'Agent to take over', type: 'select', opts: [['', '(nobody planned)'], ...tfStaffList(t.func, t.owner)], val: t.next }], async v => {
+    await tfSave(t, { next: v.to, nextName: v.to ? (sn(v.to) || v.to) : '' }, 'plan', v.to ? `Takeover planned: ${sn(v.to) || v.to}` : 'Takeover plan cleared'); toast(v.to ? 'Takeover planned' : 'Cleared'); }, { ok: 'Save' }), 50); }
+});
+/* supervisor: handovers inside the trip file + plan takeover + list tags */
+{ const _td = tfDlg; tfDlg = function (k) {
+  _td(k); const t = tfOf(k); if (!t) return; const d = $('#dlg'), row = d.querySelector('.row:last-child');
+  if ((t.ho || []).length) row.insertAdjacentHTML('beforebegin', `<h4 style="margin:10px 0 4px">Handovers between agents</h4>${t.ho.map(tfHoHtml).join('')}`);
+  if (t.next) row.insertAdjacentHTML('beforebegin', `<p class="sm">Planned takeover: <b>${esc(t.nextName)}</b></p>`);
+  if (isSupv() && t.status !== 'completed') { row.insertAdjacentHTML('afterbegin', `<button type="button" class="ghost" data-act="stTfNext" data-k="${esc(k)}">${t.next ? 'Change takeover' : 'Plan takeover'}</button>`); }
+}; }
+{ const _sb = tfSupBlock; tfSupBlock = function () { let h = _sb(); (S.trips || []).forEach(t => { const p = tfHoOpen(t), q = (t.ho || []).slice(-1)[0];
+  const tag = p ? `<span class="tag am">⇄ to ${esc(p.toName)}, not confirmed</span>` : q && q.st === 'queried' ? `<span class="tag bad">⇄ handover queried</span>` : t.next ? `<span class="tag">→ ${esc(t.nextName)} planned</span>` : '';
+  if (tag) h = h.replace(`data-act="stTfSup" data-k="${esc(t.fkey)}"`, `data-act="stTfSup" data-k="${esc(t.fkey)}" data-x="1"`).replace(new RegExp(`(<b>${esc(t.flt).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}</b> · [^<]*)`), `$1 ${tag}`); }); return h; }; }
 /* ---------- routing & boot ---------- */
 const route = () => { let h = location.hash.slice(1); h = ALIAS[h] || h; view = VIEWS[h] ? h : 'shift'; render(); };
 window.addEventListener('hashchange', route);
