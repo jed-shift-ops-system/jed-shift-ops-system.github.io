@@ -427,7 +427,7 @@ function lineDlg(id, spread) {
 }
 
 /* ---------- flight issues (supervisor entry) and staff KPI (admin only) ---------- */
-const ISS = { sgsDelay: 'LS delay, SGS related', complaint: 'Airline complaint', fail: 'Staff error or failure (other)' };
+const ISS = { sgsDelay: 'LS delay, SGS related', complaint: 'Airline complaint', fail: 'Staff error or failure (other)', docWarn: 'Trip file warning (documents)' };
 const DEF_KPI = { w: {}, prac: [], pf: {}, pracPts: 10, pen: { sgsDelay: 5, complaint: 5, fail: 3, pracLate: 3 } };
 const PF = { '': 'None', M: 'Monthly', Q: 'Quarterly' };
 const pfOf = (K, al) => (K.pf || {})[al] || ((K.prac || []).includes(al) ? 'M' : '');
@@ -1456,8 +1456,8 @@ function vMe() {
     const rows = fl.map(f => { const l = flogOf(prn, f.k), canx = f.fst === 'CANX' || f.fst === 'XXLD';
       return `<div class="ev" style="align-items:flex-start"><div style="flex:1"><b>${hhmm(f.std)}${f.d ? '<small class="mut"> +1</small>' : ''} · ${esc(f.flt)}</b>${f.role ? ` <span class="tag">${esc(f.role)}</span>` : ''}${f.fst ? ` <span class="tag bad">${esc(f.fst)}</span>` : ''}
         ${!p2 ? '' : l ? `<div class="sm okline">✓ LS ${esc(l.ls || '-')} · edition ${esc(l.ed || '-')} · LMC ${esc(l.lmc || '0')} · MVT ${esc(l.mvt || '-')}${l.prob ? ` · <b class="w">${esc(PROB[l.prob] || l.prob)}</b>` : ''}${l.note ? ` · ${esc(l.note)}` : ''}</div>` : canx ? '' : '<div class="sm mut">Not logged yet</div>'}
-        ${efMine(f, func)}${occFor(prn, f.flt).map(o => `<div class="sm">⚑ ${esc(OCC[o.type] || o.type)} · <span class="tag ${o.status === 'Open' ? 'am' : 'g'}">${esc(o.status === 'Open' ? 'With supervisor' : 'Reviewed')}</span>${o.act ? ` · ${esc(o.act)}` : ''}</div>`).join('')}</div>
-        <div class="row" style="gap:6px">${canx ? '' : efBtn(f)}${canx || !p2 ? '' : `<button class="sm ${l ? 'ghost' : 'p'}" data-act="stLog" data-k="${esc(f.k)}" data-sh="${sh}" data-flt="${esc(f.flt)}" data-std="${f.std}">${l ? 'Edit' : 'Log flight'}</button>`}${p2 ? `<button class="sm ghost" data-act="stOcc" data-sh="${sh}" data-flt="${esc(f.flt)}" title="Report an occurrence on this flight">⚑ Report</button>` : ''}</div></div>`; }).join('');
+        ${efMine(f, func)}${tfMine(f, sh, func)}${occFor(prn, f.flt).map(o => `<div class="sm">⚑ ${esc(OCC[o.type] || o.type)} · <span class="tag ${o.status === 'Open' ? 'am' : 'g'}">${esc(o.status === 'Open' ? 'With supervisor' : 'Reviewed')}</span>${o.act ? ` · ${esc(o.act)}` : ''}</div>`).join('')}</div>
+        <div class="row" style="gap:6px;flex-wrap:wrap">${canx ? '' : efBtn(f) + tfBtn(f, sh, func)}${canx || !p2 ? '' : `<button class="sm ${l ? 'ghost' : 'p'}" data-act="stLog" data-k="${esc(f.k)}" data-sh="${sh}" data-flt="${esc(f.flt)}" data-std="${f.std}">${l ? 'Edit' : 'Log flight'}</button>`}${p2 ? `<button class="sm ghost" data-act="stOcc" data-sh="${sh}" data-flt="${esc(f.flt)}" title="Report an occurrence on this flight">⚑ Report</button>` : ''}</div></div>`; }).join('');
     const dutyRow = duty ? `<div class="ev"><div style="flex:1"><b>Task: ${esc(duty)}</b>${occFor(prn, duty).map(o => `<div class="sm">⚑ ${esc(OCC[o.type] || o.type)} · <span class="tag ${o.status === 'Open' ? 'am' : 'g'}">${esc(o.status === 'Open' ? 'With supervisor' : 'Reviewed')}</span>${o.act ? ` · ${esc(o.act)}` : ''}</div>`).join('')}</div>${p2 ? `<button class="sm ghost" data-act="stOcc" data-sh="${sh}" data-flt="${esc(duty)}">⚑ Report</button>` : ''}</div>` : '';
     return `<div class="card"><h2>${SHN[sh]} shift ${esc(sh)} <small>${fl.length} flight${fl.length === 1 ? '' : 's'}${sup ? ' · supervisor ' + esc(sup) : ''}</small><span class="r">${ak ? `<span class="okline sm">✓ Received ${esc(ak.at)}</span>` : `<button class="sm p" data-act="stAck" data-sh="${sh}">I have received my allocation</button>`}</span></h2>
       ${rows || ''}${dutyRow}${!fl.length && !duty ? '<p class="mut">You are supervising this shift.</p>' : ''}
@@ -2252,7 +2252,8 @@ const scanChk = cat => ((S.scanSet && S.scanSet.chk) || SCAN_CHK)[cat] || [];
 const SCAN_LIM = { pages: 10, maxKB: 450, longSide: 2000, minSide: 600, dayPages: 60, gapMs: 4000, inMB: 25 };
 let scanJob = null, scanLastSave = 0;
 const scanSet = () => ({ dayPages: SCAN_LIM.dayPages, keepDays: 365, ...(S.scanSet || {}) });
-const canScan = () => !!(SESSION && SESSION.role !== 'staff');
+const canScan = () => !!SESSION; // staff can sign in only in phase 2 or as e-filing pilot agents; they scan their own flights only
+const isSupv = () => !!(SESSION && SESSION.role !== 'staff');
 /* storage */
 async function scanStore() {
   if (AUTH && Store.db && Store.db.scanUpload) return { up: b => Store.db.scanUpload(b), url: id => Store.db.scanUrl(id), del: id => Store.db.scanDel(id) };
@@ -2329,7 +2330,7 @@ async function toJpeg(c) {
 /* ---- scanner dialog ---- */
 function scanOpen(pre = {}) {
   if (!canScan()) return toast('Only supervisors and admins can scan documents');
-  scanJob = { pages: [], meta: { cat: pre.cat || SCAN_CAT[0], flt: pre.flt || '', note: '' } }; scanPick();
+  scanJob = { pages: [], meta: { cat: pre.cat || SCAN_CAT[0], flt: pre.flt || '', note: '', fkey: pre.fkey || '', sh: pre.sh || S.shift, func: pre.func || S.func, replaces: pre.replaces || '' } }; scanPick();
 }
 function scanPick() {
   const n = scanJob.pages.length;
@@ -2368,7 +2369,7 @@ function scanMeta() {
   const fl = shiftFlights(S.shift).filter(x => !String(fKey(x)).startsWith('TASK')).map(fName), m = scanJob.meta;
   openDlg(`<h3 style="margin:0">Save scanned document · ${scanJob.pages.length} page(s)</h3>
     <div class="fg1"><div class="f"><label for="scCat">Document type</label><select id="scCat">${SCAN_CAT.map(c => `<option ${c === m.cat ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></div>
-    <div class="f"><label for="scFlt">Flight (if any)</label><input id="scFlt" list="scFltL" value="${esc(m.flt)}" placeholder="e.g. QR1189"><datalist id="scFltL">${fl.map(x => `<option value="${esc(x)}">`).join('')}</datalist></div>
+    <div class="f"><label for="scFlt">Flight (if any)</label><input id="scFlt" list="scFltL" value="${esc(m.flt)}" placeholder="e.g. QR1189" ${m.fkey ? 'readonly' : ''}><datalist id="scFltL">${fl.map(x => `<option value="${esc(x)}">`).join('')}</datalist></div>
     <div id="scChk"></div>
     <div class="f"><label for="scNote">Note / action on missing items</label><input id="scNote" placeholder="e.g. loading officer called back to sign"></div></div>
     <div class="row" style="justify-content:flex-end"><button type="button" class="ghost" id="dCancel">Cancel</button><button class="p">Save document</button></div>`, async () => {
@@ -2382,7 +2383,9 @@ function scanMeta() {
     const st = await scanStore(); if (!st) throw new Error('Scanning needs Editor access on the shared link');
     scanLastSave = Date.now(); toast('Uploading…'); const pages = [];
     for (const p of scanJob.pages) { const r = await st.up(p.blob); pages.push({ id: r.id, w: p.w, h: p.h, kb: Math.round(p.blob.size / 1024) }); }
-    await Store.set('scan/' + uid(), { date: S.date, month: month(), shift: S.shift, func: S.func, cat, flt, note, pages, chk: fields.length ? { fields, ok, missing, auto: !!scanJob.auto } : null, user: SESSION.user, by: me() || SESSION.name, at: nowStamp() });
+    await Store.set('scan/' + uid(), { date: S.date, month: month(), shift: m.sh, func: m.func, cat, flt, fkey: m.fkey, note, pages, chk: fields.length ? { fields, ok, missing, auto: !!scanJob.auto } : null, user: SESSION.user, by: isStaff() ? SESSION.name : (me() || SESSION.name), role: SESSION.role, at: nowStamp() });
+    if (m.replaces) { const o = (S.scans || []).find(x => x._id === m.replaces); if (o) { const { _id, ...r } = o; await Store.set('scan/' + _id, { ...r, req: { ...(r.req || {}), done: nowStamp() } }); } }
+    if (m.fkey) await tfTouch(m.fkey, m.sh, m.func, flt, 'scan', `${cat} scanned (${pages.length} page(s))${missing.length ? ', ' + missing.length + ' field(s) missing' : ''}`);
     scanJob = null; toast(missing.length ? `Saved · ${missing.length} field(s) flagged missing` : 'Document saved');
   });
   const draw = async () => { const cat = $('#scCat').value, F = scanChk(cat), box = $('#scChk'); if (!F.length) { box.innerHTML = ''; return; }
@@ -2394,11 +2397,12 @@ function scanMeta() {
 async function scanView(id) {
   const s = (S.scans || []).find(x => x._id === id); if (!s) return; const st = await scanStore(); if (!st) return toast('Files are not available in this view');
   const urls = await Promise.all(s.pages.map(p => st.url(p.id)));
-  const canDel = isAdmin() || (SESSION && s.user === SESSION.user && s.date === S.date && s.shift === S.shift);
+  const tf = s.fkey ? tfOf(s.fkey) : null, locked = tf && ['delivered', 'completed'].includes(tf.status), canDel = !locked && (isAdmin() || (SESSION && s.user === SESSION.user && s.date === S.date));
   openDlg(`<h3 style="margin:0">${esc(s.cat)}${s.flt ? ' · ' + esc(s.flt) : ''}</h3><p class="mut sm" style="margin:4px 0">${esc(fmtD(s.date))} ${esc(s.shift)} · ${s.pages.length} page(s) · by ${esc(s.by)} · ${esc(s.at)}${s.note ? ' · ' + esc(s.note) : ''}</p>
-    ${s.chk ? `<div class="sm" style="margin:4px 0">${s.chk.missing.length ? `<span class="tag bad">${s.chk.missing.length} missing</span> ${esc(s.chk.missing.join(' · '))}` : '<span class="tag ok">All mandatory fields ticked</span>'}${s.chk.auto ? ' <span class="mut">(auto-check used)</span>' : ''}</div>` : ''}<div style="max-height:62vh;overflow:auto">${urls.map((u, i) => `<img src="${esc(u)}" alt="Page ${i + 1}" style="width:100%;border:1px solid var(--line);margin-bottom:8px">`).join('')}</div>
-    <div class="row" style="justify-content:flex-end;margin-top:8px">${canDel ? '<button type="button" class="ghost" id="scDel" style="margin-inline-end:auto;color:var(--red)">Delete</button>' : ''}<button type="button" class="ghost" id="scPdf">Download PDF</button><button type="button" class="p" id="dCancel">Close</button></div>`, async () => {});
+    ${s.req && !s.req.done ? `<div class="sm warnt">↻ Rescan requested by ${esc(s.req.by)}: ${esc(s.req.note)}</div>` : ''}${s.chk ? `<div class="sm" style="margin:4px 0">${s.chk.missing.length ? `<span class="tag bad">${s.chk.missing.length} missing</span> ${esc(s.chk.missing.join(' · '))}` : '<span class="tag ok">All mandatory fields ticked</span>'}${s.chk.auto ? ' <span class="mut">(auto-check used)</span>' : ''}</div>` : ''}<div style="max-height:62vh;overflow:auto">${urls.map((u, i) => `<img src="${esc(u)}" alt="Page ${i + 1}" style="width:100%;border:1px solid var(--line);margin-bottom:8px">`).join('')}</div>
+    <div class="row" style="justify-content:flex-end;margin-top:8px">${canDel ? '<button type="button" class="ghost" id="scDel" style="margin-inline-end:auto;color:var(--red)">Delete</button>' : ''}${isSupv() && s.fkey && s.user !== SESSION.user && !locked ? '<button type="button" class="ghost" id="scReq">Request rescan</button>' : ''}<button type="button" class="ghost" id="scPdf">Download PDF</button><button type="button" class="p" id="dCancel">Close</button></div>`, async () => {});
   $('#scPdf').onclick = () => scanPdf(s, urls);
+  if ($('#scReq')) $('#scReq').onclick = () => { $('#dlg').close(); setTimeout(() => fDlg('Request a rescan · ' + s.cat, [{ k: 'note', label: 'What must be corrected', req: 1, type: 'textarea', ph: 'e.g. page 2 blurred, LO signature missing' }], async v => { const { _id, ...r } = s; await Store.set('scan/' + _id, { ...r, req: { note: v.note, by: tfBy(), at: nowStamp() } }); await tfTouch(s.fkey, s.shift, s.func, s.flt, 'rescan', `Rescan requested for ${s.cat}: ${v.note}`); toast('Rescan requested'); }, { ok: 'Send to agent' }), 50); };
   if (canDel) $('#scDel').onclick = async () => { if (!confirm('Delete this scanned document for everyone?')) return; for (const p of s.pages) { try { await st.del(p.id); } catch (e) {} } await Store.del('scan/' + s._id); $('#dlg').close(); toast('Deleted'); };
 }
 async function scanPdf(s, urls) {
@@ -2424,7 +2428,7 @@ document.addEventListener('click', ev => {
 });
 document.addEventListener('change', ev => { const t = ev.target; if (t && (t.id === 'scCam' || t.id === 'scGal') && t.files[0]) { const f = t.files[0]; t.value = ''; scanFile(f); } });
 { const _shiftSc = VIEWS.shift; VIEWS.shift = () => { const h = _shiftSc(); return canScan() ? h + scanCard() : h; }; }
-{ const _subSc = subscribe; subscribe = function () { _subSc(); Store.watchQuery('scan', 'date', S.date, d => { S.scans = d; if (view === 'shift') render(); }); Store.watchDoc('settings/scan', d => { S.scanSet = d; }); }; }
+{ const _subSc = subscribe; subscribe = function () { _subSc(); Store.watchQuery('scan', 'date', S.date, d => { S.scans = d; render(); }); Store.watchDoc('settings/scan', d => { S.scanSet = d; }); }; }
 /* Setup (admin): checklists, daily cap, retention clean-up, storage used */
 function scanSetupCard() {
   const set = scanSet(), chk = (S.scanSet && S.scanSet.chk) || SCAN_CHK;
@@ -2449,6 +2453,79 @@ document.addEventListener('click', async ev => {
 { const _setupSc = VIEWS.setup; VIEWS.setup = () => { const h = _setupSc(); if (!isAdmin()) return h;
   setTimeout(async () => { const el = $('#scUse'); if (!el || AUTH) return; try { const a = window.claude && claude.use ? await claude.use('assets') : null; if (!a) return; const r = await a.list(); const u = r.usage || {}; const mb = (u.bytes || u.usedBytes || (r.assets || []).reduce((n, x) => n + (x.sizeBytes || 0), 0)) / 1048576; el.textContent = `Files stored: ${(r.assets || []).length}, ${mb.toFixed(1)} MB`; } catch (e) {} }, 300);
   return h + scanSetupCard(); }; }
+/* ---------- Trip file per flight: the agent owns it while the flight is live (scans, rescans), delivers it, the supervisor reviews ----------
+   tripfile/{date}-{fkey}: status open → delivered → returned (back to the agent, with comment or warning) → delivered … → completed */
+const tfBy = () => isStaff() ? SESSION.name : isAdmin() ? 'Admin' : (me() || SESSION.name); // staff never see the admins' names
+const TF_ST = { open: ['am', 'With agent'], delivered: ['b', 'Waiting for supervisor review'], returned: ['bad', 'Returned to agent'], completed: ['ok', 'Checked and completed'] };
+const tfId = k => `${S.date}-${String(k).replace(/[^A-Za-z0-9+_-]/g, '')}`;
+const tfOf = k => (S.trips || []).find(t => t.fkey === k) || null;
+const tfScans = k => (S.scans || []).filter(s => s.fkey === k).sort((a, b) => String(a.at).localeCompare(String(b.at)));
+const tfOwner = (k, sh, func) => { const a = ((S.alloc[func + sh] || {}).assign || {})[k] || []; const o = a.find(x => x.role !== 'Shadow') || a[0]; return o ? o.id : ''; };
+async function tfTouch(k, sh, func, flt, act, note, patch = {}) {
+  const cur = tfOf(k), { _id, ...r } = cur || {}, owner = r.owner || tfOwner(k, sh, func) || (isStaff() ? SESSION.prn : '');
+  const rec = { date: S.date, month: month(), shift: sh, func, fkey: k, flt, owner, ownerName: r.ownerName || (owner ? (sn(owner) || owner) : ''), status: r.status || 'open', log: [...(r.log || []), { at: nowStamp(), by: tfBy(), role: SESSION.role, act, note }], ...patch };
+  if (rec.status === 'returned' && act === 'scan') rec.status = 'open';
+  await Store.set('tripfile/' + (_id || tfId(k)), rec); return rec;
+}
+const tfChip = t => t ? `<span class="tag ${TF_ST[t.status][0]}">${esc(TF_ST[t.status][1])}</span>` : '<span class="tag">Not started</span>';
+/* agent page */
+function tfMine(f, sh, func) {
+  if (!isStaff()) return '';
+  const t = tfOf(f.k), sc = tfScans(f.k), req = sc.filter(s => s.req && !s.req.done), last = t && (t.log || []).slice().reverse().find(l => l.act === 'return' || l.act === 'warn' || l.act === 'comment');
+  if (!t && !sc.length) return '';
+  return `<div class="sm" style="margin-top:4px">Trip file: ${tfChip(t)} · ${sc.length} document(s)${sc.some(s => s.chk && s.chk.missing.length) ? ' · <span class="warnt">fields missing</span>' : ''}</div>
+    ${req.map(s => `<div class="sm warnt">↻ Rescan ${esc(s.cat)}: ${esc(s.req.note)} (${esc(s.req.by)}) <button class="sm linkb" data-act="stTfRescan" data-id="${esc(s._id)}" data-k="${esc(f.k)}" data-sh="${sh}" data-flt="${esc(f.flt)}">Rescan</button></div>`).join('')}
+    ${last && t.status !== 'completed' ? `<div class="sm ${last.act === 'warn' ? 'warnt' : ''}">${last.act === 'warn' ? '⚠ Warning' : '💬'} from ${esc(last.by)}: ${esc(last.note)}</div>` : ''}`;
+}
+function tfBtn(f, sh, func) {
+  if (!isStaff() || !f.x && !f.k) return '';
+  const t = tfOf(f.k), open = !t || t.status === 'open' || t.status === 'returned', n = tfScans(f.k).length;
+  return open ? `<button class="sm ghost" data-act="stTfScan" data-k="${esc(f.k)}" data-sh="${sh}" data-flt="${esc(f.flt)}">📷 Scan</button>${n ? `<button class="sm p" data-act="stTfDeliver" data-k="${esc(f.k)}" data-sh="${sh}" data-flt="${esc(f.flt)}">Deliver trip file</button>` : ''}`
+    : `<button class="sm ghost" data-act="stTfOpen" data-k="${esc(f.k)}">Trip file</button>`;
+}
+/* trip file dialog (agent and supervisor) */
+function tfDlg(k) {
+  const t = tfOf(k), sc = tfScans(k), sup = isSupv(), flt = t ? t.flt : (sc[0] || {}).flt || k;
+  const acts = !t ? '' : sup && t.status === 'delivered' ? `<button type="button" class="ghost" data-tf="return">Return with comment</button><button type="button" class="ghost" data-tf="warn" style="color:var(--red)">Return with warning</button><button type="button" class="p" data-tf="done">Check and complete</button>`
+    : sup && (t.status === 'open' || t.status === 'returned') ? '<button type="button" class="ghost" data-tf="comment">Comment to agent</button>'
+    : sup && t.status === 'completed' && isAdmin() ? '<button type="button" class="ghost" data-tf="reopen">Reopen</button>' : '';
+  openDlg(`<h3 style="margin:0">Trip file · ${esc(flt)}</h3><p class="sm" style="margin:4px 0">${tfChip(t)}${t && t.ownerName ? ' · agent ' + esc(t.ownerName) : ''}</p>
+    ${sc.length ? sc.map(s => `<div class="ev"><div style="flex:1"><b>${esc(s.cat)}</b> <span class="mut sm">${s.pages.length} page(s) · ${esc(s.by)} · ${esc(s.at)}</span>${s.chk && s.chk.missing.length ? ` <span class="tag bad">${s.chk.missing.length} missing</span>` : s.chk ? ' <span class="tag ok">fields ticked</span>' : ''}${s.req && !s.req.done ? ` <span class="tag am">rescan requested</span>` : ''}</div><button type="button" class="sm ghost" data-tfv="${esc(s._id)}">Open</button></div>`).join('') : '<p class="mut">No documents yet.</p>'}
+    ${t && (t.log || []).length ? `<details style="margin-top:8px"><summary class="sm">History (${t.log.length})</summary>${t.log.map(l => `<div class="sm">${esc(l.at)} · ${esc(l.by)} · ${esc(l.note || l.act)}</div>`).join('')}</details>` : ''}
+    <div class="row" style="justify-content:flex-end;flex-wrap:wrap;margin-top:10px"><button type="button" class="ghost" id="dCancel">Close</button>${acts}</div>`, async () => {});
+  const d = $('#dlg');
+  d.querySelectorAll('[data-tfv]').forEach(b => b.onclick = () => { d.close(); setTimeout(() => scanView(b.dataset.tfv), 50); });
+  d.querySelectorAll('[data-tf]').forEach(b => b.onclick = () => { const a = b.dataset.tf; d.close();
+    if (a === 'done') return tfTouch(k, t.shift, t.func, t.flt, 'done', 'Checked and completed', { status: 'completed', revBy: tfBy(), revAt: nowStamp() }).then(() => toast('Trip file completed'));
+    if (a === 'reopen') return tfTouch(k, t.shift, t.func, t.flt, 'reopen', 'Reopened by admin', { status: 'delivered' });
+    setTimeout(() => fDlg({ return: 'Return to agent', warn: 'Return with warning', comment: 'Comment to agent' }[a] + ' · ' + t.flt, [{ k: 'note', label: a === 'warn' ? 'Warning: what was wrong' : 'Comment', req: 1, type: 'textarea', ph: 'e.g. NOTOC captain signature missing, rescan page 2' }], async v => {
+      if (v.note.length < 5) throw new Error('Write a short comment');
+      await tfTouch(k, t.shift, t.func, t.flt, a, v.note, a === 'comment' ? {} : { status: 'returned' });
+      if (a === 'warn' && t.owner) await Store.set('issue/' + uid(), { date: t.date, month: t.month, shift: t.shift, func: t.func, k, flt: t.flt, staff: [t.owner], type: 'docWarn', mins: '', comment: v.note, action: 'Trip file returned with warning', by: me() || SESSION.name, at: nowStamp() });
+      toast(a === 'comment' ? 'Comment sent' : 'Returned to the agent');
+    }, { ok: 'Send' }), 50); });
+}
+document.addEventListener('click', async ev => {
+  const b = ev.target.closest('[data-act^="stTf"]'); if (!b) return; const a = b.dataset.act, k = b.dataset.k, sh = b.dataset.sh || S.shift, func = SESSION.func || S.func;
+  if (a === 'stTfScan') return scanOpen({ fkey: k, flt: b.dataset.flt, sh, func });
+  if (a === 'stTfRescan') { const s = (S.scans || []).find(x => x._id === b.dataset.id); return scanOpen({ fkey: k, flt: b.dataset.flt, sh, func, cat: s && s.cat, replaces: b.dataset.id }); }
+  if (a === 'stTfOpen') return tfDlg(k);
+  if (a === 'stTfDeliver') { const sc = tfScans(k), miss = sc.filter(s => s.chk && s.chk.missing.length).length, req = sc.filter(s => s.req && !s.req.done).length;
+    if (req) return toast(`${req} rescan request(s) still open: rescan first`);
+    openDlg(`<h3 style="margin:0">Deliver trip file · ${esc(b.dataset.flt)}?</h3><p class="sm">${sc.length} document(s)${miss ? `, <b class="warnt">${miss} with missing fields</b>` : ''}. After delivering you can't add or delete documents unless your supervisor returns the file.</p><div class="row" style="justify-content:flex-end"><button type="button" class="ghost" id="dCancel">Not yet</button><button class="p">Deliver to supervisor</button></div>`,
+      async () => { await tfTouch(k, sh, func, b.dataset.flt, 'deliver', 'Delivered for review', { status: 'delivered', delAt: nowStamp() }); toast('Delivered to your supervisor'); }); }
+  if (a === 'stTfSup') return tfDlg(k);
+});
+/* supervisor: trip files of this shift on My shift (inside the scanned documents card) */
+function tfSupBlock() {
+  if (!isSupv()) return '';
+  const T = (S.trips || []).filter(t => t.shift === S.shift && t.func === S.func).sort((a, b) => ['delivered', 'returned', 'open', 'completed'].indexOf(a.status) - ['delivered', 'returned', 'open', 'completed'].indexOf(b.status) || String(a.flt).localeCompare(String(b.flt)));
+  if (!T.length) return '';
+  const w = T.filter(t => t.status === 'delivered').length;
+  return `<h3 style="margin:8px 0 4px">Agents' trip files <small class="mut">${T.length}${w ? ` · <b class="warnt">${w} to review</b>` : ''}</small></h3>${T.map(t => `<div class="ev"><div style="flex:1"><b>${esc(t.flt)}</b> · ${esc(t.ownerName || '-')} ${tfChip(t)} <span class="mut sm">${tfScans(t.fkey).length} document(s)</span></div><button class="sm ${t.status === 'delivered' ? 'p' : 'ghost'}" data-act="stTfSup" data-k="${esc(t.fkey)}">${t.status === 'delivered' ? 'Review' : 'Open'}</button></div>`).join('')}`;
+}
+{ const _sc = scanCard; scanCard = function () { const h = _sc(); const tb = tfSupBlock(); return tb ? h.replace('<p class="mut sm" style="margin:6px 0 0">Supervisors and admins only.', tb + '<p class="mut sm" style="margin:6px 0 0">Supervisors and admins only.') : h; }; }
+{ const _subTf = subscribe; subscribe = function () { _subTf(); Store.watchQuery('tripfile', 'date', S.date, d => { S.trips = d; if (view === 'shift' || view === 'me') render(); }); }; }
 /* ---------- routing & boot ---------- */
 const route = () => { let h = location.hash.slice(1); h = ALIAS[h] || h; view = VIEWS[h] ? h : 'shift'; render(); };
 window.addEventListener('hashchange', route);
