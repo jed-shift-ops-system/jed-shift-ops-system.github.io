@@ -661,6 +661,7 @@ const ALIAS = { today: 'shift', allocation: 'flights', people: 'shift', fic: 'fl
 let focusId = null;
 function draw() {
   const a = document.activeElement; if (a && a.id && $('#main').contains(a) && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) return; // never rebuild under a focused field
+  if (!SESSION && $('#logF') && ($('#lp') || {}).value) return; // keep a typed password: background reloads must not wipe the sign-in form
   document.querySelectorAll('#cShift button').forEach(b => b.setAttribute('aria-pressed', b.dataset.s === S.shift));
   $('#cFunc').value = S.func; $('#cDate').value = S.date; $('#navT').hidden = S.func !== 'LC'; if (view === 'training' && S.func !== 'LC') view = 'shift';
   document.querySelectorAll('#nav a').forEach(x => x.setAttribute('aria-current', x.getAttribute('href') === '#' + view || (view === 'audit' && x.getAttribute('href') === '#shift') ? 'page' : 'false'));
@@ -1578,7 +1579,7 @@ document.addEventListener('click', async ev => {
     if (a === 'stMyPw') { pwView = true; render(); return; }
     if (a === 'stPwCancel') { pwView = false; render(); return; }
     if (a === 'stPwCopy1') { const t = $('#pwShow').textContent; try { await navigator.clipboard.writeText(t); } catch (e) {} toast('Password copied'); return; }
-    if (a === 'stLoginTab') { window.sgsLoginTab = b.dataset.k; render(); return; }
+    if (a === 'stLoginTab') { const lp0 = $('#lp'); if (lp0) lp0.value = ''; window.sgsLoginTab = b.dataset.k; render(); return; }
     if (a === 'stForgot') {
       fDlg('Forgot your password', [{ k: 'u', label: 'Your username (PRN@saudiags.com)', req: 1 }, { k: 'note', label: 'Anything the admin should know (optional)' }], async v => {
         const uname = userKey(v.u), u = S.users[uname];
