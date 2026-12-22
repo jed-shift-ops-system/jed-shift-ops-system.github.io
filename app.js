@@ -2456,14 +2456,15 @@ document.addEventListener('click', async ev => {
 /* ---------- Trip file per flight: the agent owns it while the flight is live (scans, rescans), delivers it, the supervisor reviews ----------
    tripfile/{date}-{fkey}: status open → delivered → returned (back to the agent, with comment or warning) → delivered … → completed */
 const tfBy = () => isStaff() ? SESSION.name : isAdmin() ? 'Admin' : (me() || SESSION.name); // staff never see the admins' names
+const TF_NOTE = ['Document not received / not provided', 'Could not scan (occurrence on the flight)', 'Document late from airline or crew', 'Document wrong or incomplete at source', 'System or device problem', 'Other'];
 const TF_ST = { open: ['am', 'With agent'], delivered: ['b', 'Waiting for supervisor review'], returned: ['bad', 'Returned to agent'], completed: ['ok', 'Checked and completed'] };
 const tfId = k => `${S.date}-${String(k).replace(/[^A-Za-z0-9+_-]/g, '')}`;
 const tfOf = k => (S.trips || []).find(t => t.fkey === k) || null;
 const tfScans = k => (S.scans || []).filter(s => s.fkey === k).sort((a, b) => String(a.at).localeCompare(String(b.at)));
 const tfOwner = (k, sh, func) => { const a = ((S.alloc[func + sh] || {}).assign || {})[k] || []; const o = a.find(x => x.role !== 'Shadow') || a[0]; return o ? o.id : ''; };
-async function tfTouch(k, sh, func, flt, act, note, patch = {}) {
+async function tfTouch(k, sh, func, flt, act, note, patch = {}, extra = {}) {
   const cur = tfOf(k), { _id, ...r } = cur || {}, owner = r.owner || tfOwner(k, sh, func) || (isStaff() ? SESSION.prn : '');
-  const rec = { date: S.date, month: month(), shift: sh, func, fkey: k, flt, owner, ownerName: r.ownerName || (owner ? (sn(owner) || owner) : ''), status: r.status || 'open', log: [...(r.log || []), { at: nowStamp(), by: tfBy(), role: SESSION.role, act, note }], ...patch };
+  const rec = { ...r, date: r.date || S.date, month: r.month || month(), shift: sh, func, fkey: k, flt, owner, ownerName: r.ownerName || (owner ? (sn(owner) || owner) : ''), status: r.status || 'open', log: [...(r.log || []), { at: nowStamp(), by: tfBy(), role: SESSION.role, act, note, ...extra }], ...patch };
   if (rec.status === 'returned' && act === 'scan') rec.status = 'open';
   await Store.set('tripfile/' + (_id || tfId(k)), rec); return rec;
 }
@@ -2475,13 +2476,15 @@ function tfMine(f, sh, func) {
   if (!t && !sc.length) return '';
   return `<div class="sm" style="margin-top:4px">Trip file: ${tfChip(t)} · ${sc.length} document(s)${sc.some(s => s.chk && s.chk.missing.length) ? ' · <span class="warnt">fields missing</span>' : ''}</div>
     ${req.map(s => `<div class="sm warnt">↻ Rescan ${esc(s.cat)}: ${esc(s.req.note)} (${esc(s.req.by)}) <button class="sm linkb" data-act="stTfRescan" data-id="${esc(s._id)}" data-k="${esc(f.k)}" data-sh="${sh}" data-flt="${esc(f.flt)}">Rescan</button></div>`).join('')}
+    ${t ? (t.log || []).filter(l => l.act === 'note').slice(-2).map(l => `<div class="sm mut">✎ You noted: ${esc(l.cat)}${l.doc ? ' · ' + esc(l.doc) : ''}: ${esc(l.note)}</div>`).join('') : ''}
     ${last && t.status !== 'completed' ? `<div class="sm ${last.act === 'warn' ? 'warnt' : ''}">${last.act === 'warn' ? '⚠ Warning' : '💬'} from ${esc(last.by)}: ${esc(last.note)}</div>` : ''}`;
 }
 function tfBtn(f, sh, func) {
   if (!isStaff() || !f.x && !f.k) return '';
   const t = tfOf(f.k), open = !t || t.status === 'open' || t.status === 'returned', n = tfScans(f.k).length;
-  return open ? `<button class="sm ghost" data-act="stTfScan" data-k="${esc(f.k)}" data-sh="${sh}" data-flt="${esc(f.flt)}">📷 Scan</button>${n ? `<button class="sm p" data-act="stTfDeliver" data-k="${esc(f.k)}" data-sh="${sh}" data-flt="${esc(f.flt)}">Deliver trip file</button>` : ''}`
-    : `<button class="sm ghost" data-act="stTfOpen" data-k="${esc(f.k)}">Trip file</button>`;
+  const note = `<button class="sm ghost" data-act="stTfNote" data-k="${esc(f.k)}" data-sh="${sh}" data-flt="${esc(f.flt)}" title="Tell your supervisor in writing: a document not provided, an occurrence, anything else">✎ Note to supervisor</button>`;
+  return (open ? `<button class="sm ghost" data-act="stTfScan" data-k="${esc(f.k)}" data-sh="${sh}" data-flt="${esc(f.flt)}">📷 Scan</button>${n ? `<button class="sm p" data-act="stTfDeliver" data-k="${esc(f.k)}" data-sh="${sh}" data-flt="${esc(f.flt)}">Deliver trip file</button>` : ''}`
+    : `<button class="sm ghost" data-act="stTfOpen" data-k="${esc(f.k)}">Trip file</button>`) + note;
 }
 /* trip file dialog (agent and supervisor) */
 function tfDlg(k) {
@@ -2491,6 +2494,7 @@ function tfDlg(k) {
     : sup && t.status === 'completed' && isAdmin() ? '<button type="button" class="ghost" data-tf="reopen">Reopen</button>' : '';
   openDlg(`<h3 style="margin:0">Trip file · ${esc(flt)}</h3><p class="sm" style="margin:4px 0">${tfChip(t)}${t && t.ownerName ? ' · agent ' + esc(t.ownerName) : ''}</p>
     ${sc.length ? sc.map(s => `<div class="ev"><div style="flex:1"><b>${esc(s.cat)}</b> <span class="mut sm">${s.pages.length} page(s) · ${esc(s.by)} · ${esc(s.at)}</span>${s.chk && s.chk.missing.length ? ` <span class="tag bad">${s.chk.missing.length} missing</span>` : s.chk ? ' <span class="tag ok">fields ticked</span>' : ''}${s.req && !s.req.done ? ` <span class="tag am">rescan requested</span>` : ''}</div><button type="button" class="sm ghost" data-tfv="${esc(s._id)}">Open</button></div>`).join('') : '<p class="mut">No documents yet.</p>'}
+    ${t && (t.log || []).some(l => l.act === 'note') ? `<h4 style="margin:10px 0 4px">Agent notes</h4>${t.log.filter(l => l.act === 'note').map(l => `<div class="ev"><div class="sm"><b>${esc(l.cat)}</b>${l.doc ? ' · ' + esc(l.doc) : ''}<br>${esc(l.note)}<div class="by">${esc(l.by)} · ${esc(l.at)}</div></div></div>`).join('')}` : ''}
     ${t && (t.log || []).length ? `<details style="margin-top:8px"><summary class="sm">History (${t.log.length})</summary>${t.log.map(l => `<div class="sm">${esc(l.at)} · ${esc(l.by)} · ${esc(l.note || l.act)}</div>`).join('')}</details>` : ''}
     <div class="row" style="justify-content:flex-end;flex-wrap:wrap;margin-top:10px"><button type="button" class="ghost" id="dCancel">Close</button>${acts}</div>`, async () => {});
   const d = $('#dlg');
@@ -2510,6 +2514,11 @@ document.addEventListener('click', async ev => {
   if (a === 'stTfScan') return scanOpen({ fkey: k, flt: b.dataset.flt, sh, func });
   if (a === 'stTfRescan') { const s = (S.scans || []).find(x => x._id === b.dataset.id); return scanOpen({ fkey: k, flt: b.dataset.flt, sh, func, cat: s && s.cat, replaces: b.dataset.id }); }
   if (a === 'stTfOpen') return tfDlg(k);
+  if (a === 'stTfNote') return fDlg('Note to supervisor · ' + b.dataset.flt, [{ k: 'cat', label: 'Reason', type: 'select', opts: TF_NOTE }, { k: 'doc', label: 'Document concerned', type: 'select', opts: [['', '(none / general)'], ...SCAN_CAT] }, { k: 'note', label: 'What happened', req: 1, type: 'textarea', ph: 'e.g. NOTOC not given by ramp, captain left without signing; informed duty supervisor 14:20' }], async v => {
+    if (v.note.length < 10) throw new Error('Write what happened (at least 10 characters)');
+    const t0 = tfOf(k); await tfTouch(k, sh, func, b.dataset.flt, 'note', v.note, { notes: ((t0 && t0.notes) || 0) + 1 }, { cat: v.cat, doc: v.doc || '' });
+    toast('Note sent to your supervisor');
+  }, { ok: 'Send' });
   if (a === 'stTfDeliver') { const sc = tfScans(k), miss = sc.filter(s => s.chk && s.chk.missing.length).length, req = sc.filter(s => s.req && !s.req.done).length;
     if (req) return toast(`${req} rescan request(s) still open: rescan first`);
     openDlg(`<h3 style="margin:0">Deliver trip file · ${esc(b.dataset.flt)}?</h3><p class="sm">${sc.length} document(s)${miss ? `, <b class="warnt">${miss} with missing fields</b>` : ''}. After delivering you can't add or delete documents unless your supervisor returns the file.</p><div class="row" style="justify-content:flex-end"><button type="button" class="ghost" id="dCancel">Not yet</button><button class="p">Deliver to supervisor</button></div>`,
@@ -2522,7 +2531,7 @@ function tfSupBlock() {
   const T = (S.trips || []).filter(t => t.shift === S.shift && t.func === S.func).sort((a, b) => ['delivered', 'returned', 'open', 'completed'].indexOf(a.status) - ['delivered', 'returned', 'open', 'completed'].indexOf(b.status) || String(a.flt).localeCompare(String(b.flt)));
   if (!T.length) return '';
   const w = T.filter(t => t.status === 'delivered').length;
-  return `<h3 style="margin:8px 0 4px">Agents' trip files <small class="mut">${T.length}${w ? ` · <b class="warnt">${w} to review</b>` : ''}</small></h3>${T.map(t => `<div class="ev"><div style="flex:1"><b>${esc(t.flt)}</b> · ${esc(t.ownerName || '-')} ${tfChip(t)} <span class="mut sm">${tfScans(t.fkey).length} document(s)</span></div><button class="sm ${t.status === 'delivered' ? 'p' : 'ghost'}" data-act="stTfSup" data-k="${esc(t.fkey)}">${t.status === 'delivered' ? 'Review' : 'Open'}</button></div>`).join('')}`;
+  return `<h3 style="margin:8px 0 4px">Agents' trip files <small class="mut">${T.length}${w ? ` · <b class="warnt">${w} to review</b>` : ''}</small></h3>${T.map(t => `<div class="ev"><div style="flex:1"><b>${esc(t.flt)}</b> · ${esc(t.ownerName || '-')} ${tfChip(t)} <span class="mut sm">${tfScans(t.fkey).length} document(s)</span>${t.notes ? ` <span class="tag am">✎ ${t.notes} agent note${t.notes > 1 ? 's' : ''}</span>` : ''}</div><button class="sm ${t.status === 'delivered' ? 'p' : 'ghost'}" data-act="stTfSup" data-k="${esc(t.fkey)}">${t.status === 'delivered' ? 'Review' : 'Open'}</button></div>`).join('')}`;
 }
 { const _sc = scanCard; scanCard = function () { const h = _sc(); const tb = tfSupBlock(); return tb ? h.replace('<p class="mut sm" style="margin:6px 0 0">Supervisors and admins only.', tb + '<p class="mut sm" style="margin:6px 0 0">Supervisors and admins only.') : h; }; }
 { const _subTf = subscribe; subscribe = function () { _subTf(); Store.watchQuery('tripfile', 'date', S.date, d => { S.trips = d; if (view === 'shift' || view === 'me') render(); }); }; }
