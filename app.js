@@ -1,0 +1,2045 @@
+{
+/* ---------- helpers ---------- */
+const $ = s => document.querySelector(s);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pad = n => String(n).padStart(2, '0');
+const todayISO = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+const addDays = (iso, n) => { const [y, m, d] = iso.split('-').map(Number); const x = new Date(y, m - 1, d + n); return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`; };
+const hhmm = n => pad(Math.floor(n / 100)) + pad(n % 100);
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const nowStamp = () => { const d = new Date(); return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+let toastT; const toast = m => { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 2600); };
+const OFF = new Set(['R', 'V', 'TR', 'SL', 'RH', 'RR', 'RP', 'EX', 'HD', 'OFF', '']);
+const ATT = ['NO SHOW', 'SICK LEAVE', 'SICK ON DUTY', 'EMR', 'LATE', 'EXCUSE IN', 'EXCUSE OUT', 'VAC', 'OTHER'];
+const ABSENT = new Set(['NO SHOW', 'SICK LEAVE', 'EMR', 'VAC']);
+const UNAV = new Set([...ABSENT, 'SICK ON DUTY', 'EXCUSE OUT']); // cannot take (more) flights; their flights need redistribution
+const FUNCS = {
+  LC: { name: 'FAL Load Control', duties: ['Flights', 'Supervisor', 'SITA & Email Ops', 'Umrah SITA Ops', 'XY A330', 'Apron 5', 'Hajj terminal', 'OJT / training'] },
+  FIC: { name: 'FIC OAL', duties: ['SITA', 'RADIO', 'FLYNAS', 'O.C.C', 'Reposition / towing', 'Other'] }
+};
+const FL = ['LC', 'FIC'];
+// Never shown in operational rosters: department manager and admin staff (by PRN), plus manager / admin groups
+const EXCL = new Set(); // filled from settings/private after sign-in
+const exclGroup = g => /(^|_)DM(_C)?$|LC_DM|_SUP_O$/i.test(g || '');
+const DEF_SET = { win: { A: [500, 1459], B: [1500, 2259], C: [2300, 459] }, to: { LC: '', FIC: '', ALL: '' } };
+
+/* ---------- state ---------- */
+const S = { users: {}, usersLoaded: false, clog: [], issues: [], monthIss: [], kpiSet: null, prac: {}, lead: {},
+  date: todayISO(), shift: 'A', func: 'LC', mode: 'connecting',
+  roster: { LC: [], FIC: [], DM: [] }, rmeta: {}, adj: {}, dfs: null, alloc: {}, ot: [], att: [], audits: [], fic: null, lcrep: null, dir: {}, set: DEF_SET, monthOT: null, monthAtt: null, trn: null, logs: {}, prevLogs: {}, delays: []
+};
+try { const p = JSON.parse(localStorage.getItem('sgs-shift-prefs') || '{}'); if (p.shift) S.shift = p.shift; if (p.func && FUNCS[p.func]) S.func = p.func; } catch (e) {}
+{ const h = new Date().getHours(); if (!localStorage.getItem('sgs-shift-prefs')) S.shift = h >= 7 && h < 15 ? 'A' : h >= 15 && h < 23 ? 'B' : 'C'; }
+const savePrefs = () => { try { localStorage.setItem('sgs-shift-prefs', JSON.stringify({ shift: S.shift, func: S.func })); } catch (e) {} };
+
+/* ---------- store: db when available, else this device ---------- */
+const Store = {
+  db: null, subs: [],
+  local() { try { return JSON.parse(localStorage.getItem('sgs-shift-local') || '{}'); } catch (e) { return {}; } },
+  saveLocal(d) { try { localStorage.setItem('sgs-shift-local', JSON.stringify(d)); } catch (e) { toast('This device could not save'); } },
+  cache: {},
+  watchDoc(path, cb0) {
+    const coll = path.split('/')[0], useH = HIST_COLLS.has(coll);
+    const cb = d => { if (d || !useH) { this.cache[path] = d; cb0(d); return; } Hist.doc(path).then(h => { if (h) h._imp = true; cb0(h); }); };
+    if (this.db) { const u = this.db.doc(path).onSnapshot(s => cb(s.exists ? s.data() : null), e => console.warn(e)); this.subs.push(u); return; }
+    const run = () => cb(this.local()[path] || null); run(); this.subs.push({ run });
+  },
+  watchQuery(coll, field, val, cb0) {
+    const cb1 = docs => { docs.forEach(d => { const { _id, ...r } = d; this.cache[coll + '/' + _id] = r; }); cb0(docs); };
+    const cb = !HIST_COLLS.has(coll) ? cb1 : docs => { const hp = Hist.query(coll, field, val); cb1(docs); hp.then(h => { if (h.length) cb0(Hist.merge(docs, h)); }); };
+    if (this.db) { const u = this.db.collection(coll).where(field, '==', val).onSnapshot(q => cb(q.docs.map(d => ({ ...d.data(), _id: d.id }))), e => console.warn(e)); this.subs.push(u); return; }
+    const run = () => { const d = this.local(); cb(Object.keys(d).filter(k => k.startsWith(coll + '/') && k.split('/').length === 2 && d[k][field] === val).map(k => ({ ...d[k], _id: k.split('/')[1] }))); }; run(); this.subs.push({ run });
+  },
+  async set(path, data) { const before = this.cache[path] || null; await this.rawSet(path, data); this.cache[path] = data; logChange(before ? 'update' : 'create', path, before, data); },
+  async del(path) { const before = this.cache[path] || null; await this.rawDel(path); delete this.cache[path]; logChange('delete', path, before, null); },
+  getOnce(path) { return this.getOnce0(path).then(d => d || (HIST_COLLS.has(path.split('/')[0]) ? Hist.doc(path) : null)); },
+  getOnce0(path) {
+    if (!this.db) return Promise.resolve(this.local()[path] || null);
+    return new Promise(res => { let u = null; const done = v => { res(v); if (u) try { u(); } catch (e) {} }; u = this.db.doc(path).onSnapshot(s => done(s.exists ? s.data() : null), () => done(null)); });
+  },
+  async rawSet(path, data) {
+    if (this.db) return this.db.doc(path).set(data);
+    const d = this.local(); d[path] = data; this.saveLocal(d); this.subs.forEach(s => s.run && s.run());
+  },
+  async rawDel(path) {
+    if (this.db) return this.db.doc(path).delete();
+    const d = this.local(); delete d[path]; this.saveLocal(d); this.subs.forEach(s => s.run && s.run());
+  },
+  clear() { this.subs.forEach(u => typeof u === 'function' && u()); this.subs = []; }
+};
+
+/* ---------- imported back data (read-only, from email reports) ----------
+   hist/<YYYY-MM>.json holds {path: doc}. A day that has live data in a collection
+   uses the live data only; editing an imported record saves it to the live db. */
+const Hist = {
+  idx: null, m: {}, p: {},
+  async index() { if (this.idx) return this.idx; if (AUTH) { if (!SESSION) return new Set(); const d = await Store.getOnce0('hist/index'); return this.idx = new Set((d && d.months) || []); } try { this.idx = new Set(await (await fetch('hist/index.json')).json()); } catch (e) { this.idx = new Set(); } return this.idx; },
+  async month(m) {
+    if (!m || !/^\d{4}-\d{2}$/.test(m)) return {};
+    if (AUTH && !SESSION) return {};
+    if (this.m[m]) return this.m[m]; if (this.p[m]) return this.p[m];
+    return this.p[m] = (async () => { const ix = await this.index(); let d = {}; if (ix.has(m)) { try { d = AUTH ? ((await Store.getOnce0('hist/' + m)) || {}) : await (await fetch('hist/' + m + '.json')).json(); } catch (e) { d = {}; } } this.m[m] = d; return d; })();
+  },
+  monthOf(path) { const x = String(path).match(/(\d{4}-\d{2})-\d{2}/); return x ? x[1] : ''; },
+  async doc(path) { const d = await this.month(this.monthOf(path)); return d[path] ? { ...d[path] } : null; },
+  async query(coll, field, val) {
+    const m = field === 'month' ? val : (field === 'date' ? String(val).slice(0, 7) : ''); if (!m) return [];
+    const d = await this.month(m), out = [];
+    for (const k in d) { if (k.startsWith(coll + '/') && d[k][field] === val) out.push({ ...d[k], _id: k.slice(coll.length + 1) }); }
+    return out;
+  },
+  merge(live, hist) { const ids = new Set(live.map(d => d._id)), days = new Set(live.map(d => d.date).filter(Boolean)); return live.concat(hist.filter(h => !ids.has(h._id) && !days.has(h.date))); }
+};
+const HIST_COLLS = new Set(['alloc', 'shiftlog', 'delay', 'att', 'ot', 'lead']);
+
+
+/* ---------- sign-in and change log ---------- */
+const ADMINS = []; // filled from settings/private after sign-in
+let AUTH = null; /* Supabase sign-in on the GitHub Pages version; null inside claude.ai */
+let SESSION = null; try { SESSION = JSON.parse(sessionStorage.getItem('sgs-user') || 'null'); } catch (e) {}
+const isAdmin = () => !!(SESSION && SESSION.role === 'admin');
+const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
+async function pwHash(pw, salt) {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: new TextEncoder().encode(salt), iterations: 150000 }, key, 256);
+  return b64(bits);
+}
+const newSalt = () => b64(crypto.getRandomValues(new Uint8Array(16)));
+const authEmail = uname => uname === 'admin' ? ((window.SGS_CFG || {}).adminEmail || '') : emailOf(uname);
+async function setPassword(uname, base, pw, must) {
+  if (AUTH) { if (SESSION && uname === SESSION.user && !must) await AUTH.changeOwn(pw); else await AUTH.setFor(authEmail(uname), pw);
+    const { salt: _s, hash: _h, ...b } = base; await Store.set('users/' + uname, { ...b, kind: 'user', user: uname, active: true, setBy: SESSION ? SESSION.name : 'first setup', at: nowStamp(), pwAt: Date.now(), mustChange: !!must }); return; }
+  const salt = newSalt(); const hash = await pwHash(pw, salt);
+  await Store.set('users/' + uname, { ...base, kind: 'user', user: uname, salt, hash, active: true, setBy: SESSION ? SESSION.name : 'first setup', at: nowStamp(), pwAt: Date.now(), mustChange: !!must });
+}
+function signOut() { if (AUTH) AUTH.signOut(); SESSION = null; try { sessionStorage.removeItem('sgs-user'); } catch (e) {} render(); }
+async function signIn(typed, pw, who) {
+  let uname = userKey(typed), u = S.users[uname];
+  if (AUTH) {
+    const t = String(typed || '').trim().toLowerCase(); uname = t === 'admin' ? 'admin' : ((t.match(/^(\d{8})(@|$)/) || [])[1] || t);
+    await AUTH.signIn(uname === 'admin' ? authEmail('admin') : (t.includes('@') ? t : uname + '@saudiags.com'), pw);
+    u = await Store.getOnce0('users/' + uname);
+    if (!u && uname === 'admin') { u = { kind: 'user', user: 'admin', role: 'admin', name: 'Admin', active: true, pwAt: Date.now(), at: nowStamp() }; await Store.rawSet('users/admin', u); }
+    if (!u || u.active === false) { await AUTH.signOut(); throw new Error('Unknown or disabled user'); }
+  } else {
+    if (!u || u.active === false) throw new Error('Unknown or disabled user');
+    if ((await pwHash(pw, u.salt)) !== u.hash) throw new Error('Wrong password');
+  }
+  SESSION = { user: uname, role: u.role, func: u.func || '', name: u.role === 'admin' ? (String(who || '').trim() || 'Admin') : u.name, prn: u.role === 'admin' ? '' : uname };
+  if (u.role === 'staff' && !(S.phase && S.phase.staff) && !(efOn() && EF().agents.includes(uname))) { SESSION = null; throw new Error('Staff access opens in phase 2. Your supervisor sends your allocation by email.'); }
+  if (u.role !== 'admin' && (u.mustChange || !u.pwAt || Date.now() - u.pwAt > PW_DAYS * 864e5)) SESSION.mustPw = u.mustChange ? 'new' : 'old';
+  try { sessionStorage.setItem('sgs-user', JSON.stringify(SESSION)); } catch (e) {}
+  if (SESSION.func && FUNCS[SESSION.func]) { S.func = SESSION.func; savePrefs(); }
+  logChange('signin', 'session', null, null);
+  if (AUTH) subscribe();
+  try { document.activeElement && document.activeElement.blur(); } catch (e) {} /* Enter in the password field: let the page rebuild */
+  render();
+}
+function vLogin() {
+  if (!S.usersLoaded && !AUTH) return `<div class="card" style="max-width:460px;margin:40px auto"><p class="mut">Loading users…</p></div>`;
+  if (!S.users.admin && !AUTH) return `<div class="card" style="max-width:520px;margin:40px auto"><h2>First setup · create the admin password</h2>
+    <p class="mut sm">The admin account is shared by ${esc(ADMINS.join(', '))}. It creates the supervisor accounts and is the only account that can open the change log. Choose a password of at least 8 characters.</p>
+    <form id="admF" class="fg1"><div class="f"><label for="ap1">Admin password</label><input id="ap1" type="password" minlength="8" required autocomplete="new-password"></div><div class="f"><label for="ap2">Repeat password</label><input id="ap2" type="password" minlength="8" required autocomplete="new-password"></div><button class="p">Create admin account</button></form></div>`;
+  return `<div class="card" style="max-width:460px;margin:40px auto"><h2>Sign in</h2>
+    <form id="logF" class="fg1"><div class="f"><label for="lu">Username (your email, or admin)</label><input id="lu" required autocomplete="username" placeholder="e.g. 15012345@saudiags.com" value="${esc(window.sgsLu || '')}" oninput="window.sgsLu=this.value"></div>
+    <div class="f" id="lwW" ${(window.sgsLu || '').trim().toLowerCase() === 'admin' ? '' : 'hidden'}><label for="lw">Who is using the admin account</label>${ADMINS.length ? `<select id="lw">${ADMINS.map(n => `<option>${esc(n)}</option>`).join('')}</select>` : '<input id="lw" placeholder="Your name" autocomplete="name">'}</div>
+    <div class="f"><label for="lp">Password</label><input id="lp" type="password" required autocomplete="current-password"></div><button class="p">Sign in</button></form>
+    <p class="mut sm">No account yet? Ask the admin. Passwords are given privately by the admin.</p><p class="sm"><button type="button" class="sm linkb" data-act="stForgot">Forgot your password?</button></p></div>`;
+}
+const userKey = typed => { const t = String(typed || '').trim().toLowerCase(); if (t === 'admin') return 'admin'; const hit = Object.values(S.users).find(u => (u.email || '').toLowerCase() === t); if (hit) return hit.user; const m = t.match(/^(\d{8})(@|$)/); return m ? m[1] : t; };
+const randPw = () => { const a = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789'; const r = crypto.getRandomValues(new Uint32Array(10)); return Array.from(r, x => a[x % a.length]).join(''); };
+/* change log: every write is recorded with who, when and what changed */
+const fmtV = v => { if (v == null || v === '') return ''; if (typeof v !== 'object') return String(v); if (Array.isArray(v)) { if (!v.length) return '(none)'; const l = v[v.length - 1]; const d = l && typeof l === 'object' ? (l.t || l.item || l.name || l.id || '') + (l.status ? ' ' + l.status : '') + (l.by ? ' · ' + l.by : '') : String(l); return `${v.length} item${v.length > 1 ? 's' : ''}, last: ${d}`; } if (v.by) return [v.done === false ? 'undone' : '', v.by, v.at].filter(Boolean).join(' · '); return Object.entries(v).map(([k, x]) => k + ': ' + (typeof x === 'object' ? JSON.stringify(x) : x)).join(', '); };
+const short = v => { const s = fmtV(v); return s.length > 160 ? s.slice(0, 157) + '…' : s; };
+function diffOf(before, after) {
+  const strip = o => { if (!o) return o; const { salt, hash, _id, ...r } = o; return r; };
+  const a = strip(before) || {}, b = strip(after) || {}, out = [];
+  new Set([...Object.keys(a), ...Object.keys(b)]).forEach(k => { if (k === 'at' || k === 'month') return; const x = JSON.stringify(a[k]), y = JSON.stringify(b[k]); if (x !== y) out.push({ k, from: short(a[k]), to: short(b[k]) }); });
+  return out.slice(0, 25);
+}
+const LOGNAME = { alloc: 'Flight allocation', shiftlog: 'Shift record', delay: 'Delay', ot: 'Overtime', att: 'Attendance', audit: 'Shift audit', adj: 'Roster change', roster: 'Roster upload', dfs: 'DFS upload', dir: 'Staff email / short name', settings: 'Settings', users: 'User account', training: 'Training record', issue: 'Flight issue (KPI)', lead: 'Shift supervisor / DM change', prac: 'Practice loadsheet' };
+async function logChange(action, path, before, after) {
+  if (path.startsWith('changelog/')) return;
+  const now = new Date(), id = now.toISOString().replace(/\D/g, '').slice(0, 17) + '-' + Math.random().toString(36).slice(2, 6);
+  const col = path.split('/')[0];
+  const rec = { kind: 'log', month: now.toISOString().slice(0, 7), at: nowStamp(), ts: now.toISOString(), user: SESSION ? SESSION.name : '(not signed in)', account: SESSION ? SESSION.user : '', action, path, what: LOGNAME[col] || col, date: (after || before || {}).date || '', changes: action === 'signin' ? [] : diffOf(before, after) };
+  try { await Store.rawSet('changelog/' + id, rec); } catch (e) { console.warn('log failed', e); }
+}
+let clogQ = '';
+function vLog() {
+  if (!isAdmin()) return `<div class="empty">The change log is for the admin account only.</div>`;
+  const rows = (S.clog || []).slice().sort((a, b) => b.ts.localeCompare(a.ts)).filter(r => !clogQ || JSON.stringify(r).toLowerCase().includes(clogQ.toLowerCase()));
+  return `<div class="card"><h2>Change log <small>${esc(month())} · every entry, edit and deletion, newest first</small><span class="r"><button class="sm ghost" data-act="clogX">Download (.xlsx)</button></span></h2>
+   <div class="row"><input id="clogQ" data-act="clogQ" placeholder="Search name, flight, PRN…" value="${esc(clogQ)}" style="max-width:320px"><span class="mut sm">${rows.length} records</span></div>
+   <div class="scroll" style="max-height:70vh;margin-top:10px"><table class="stack"><thead><tr><th>When</th><th>Who</th><th>What</th><th>Change</th></tr></thead><tbody>${rows.slice(0, 400).map(r => `<tr><td class="sm">${esc(r.at)}</td><td><b>${esc(r.user)}</b>${r.account && r.account !== 'admin' ? `<div class="mut sm">${esc(r.account)}</div>` : r.account === 'admin' ? '<div class="mut sm">admin account</div>' : ''}</td><td>${r.action === 'signin' ? 'Signed in' : r.action === 'signout' ? 'Signed out' : `${esc(r.what)} <span class="tag ${r.action === 'delete' ? 'bad' : r.action === 'create' ? 'g' : 'am'}">${esc({ create: 'added', update: 'edited', delete: 'deleted' }[r.action] || r.action)}</span><div class="mut sm">${esc(r.path)}</div>`}</td><td class="sm">${(r.changes || []).map(c => `<div><b>${esc(c.k)}</b>: ${c.from ? `<s class="mut">${esc(c.from)}</s> → ` : ''}${esc(c.to || '(removed)')}</div>`).join('')}</td></tr>`).join('')}</tbody></table></div>
+   ${rows.length > 400 ? '<p class="mut sm">Showing the latest 400. Download for the full month.</p>' : ''}</div>`;
+}
+function usersCard() {
+  if (!isAdmin()) return '';
+  const sups = []; FL.forEach(f => staffOf(f).filter(isSup).forEach(s => sups.push({ f, s })));
+  const extra = Object.values(S.users).filter(u => u.role !== 'admin' && u.role !== 'staff' && !sups.some(x => x.s.id === u.user));
+  return `<div class="card"><h2>User accounts <small>sign-in is by email and password · admin only</small></h2>
+   <p class="mut sm" style="margin-top:0">Each supervisor gets their own password. Everything they enter is signed with their name and kept in the change log. Create account makes a random password and shows it once: pass it to the supervisor privately. Reset makes a new one and the old one stops working.</p>
+   <div class="scroll"><table class="stack"><thead><tr><th>Supervisor</th><th>Function</th><th>Username (email)</th><th>Account</th><th></th></tr></thead><tbody>
+   <tr><td><b>Admin</b><div class="mut sm">${esc(ADMINS.join(' · '))}</div></td><td>All</td><td class="sm">admin</td><td>${S.users.admin ? `<span class="tag g">Active</span> <span class="mut sm">set ${esc(S.users.admin.at || '')}</span>` : '-'}</td><td><button class="sm ghost" data-act="uPw" data-u="admin">Change password</button></td></tr>
+   ${[...sups, ...extra.map(u => ({ f: u.func, s: { id: u.user, name: u.name } }))].map(({ f, s }) => { const u = S.users[s.id]; return `<tr><td>${esc(s.name)}</td><td>${esc(f)}</td><td class="sm">${esc(emailOf(s.id))}</td><td>${u ? (u.active === false ? '<span class="tag bad">Disabled</span>' : `<span class="tag g">Active</span> <span class="mut sm">set ${esc(u.at || '')}</span>`) : '<span class="mut">No account</span>'}</td><td><button class="sm ${u ? 'ghost' : 'p'}" data-act="uPw" data-u="${esc(s.id)}" data-f="${esc(f)}" data-n="${esc(s.name)}">${u ? 'Reset password' : 'Create account'}</button>${u ? ` <button class="sm ghost" data-act="uTog" data-u="${esc(s.id)}">${u.active === false ? 'Enable' : 'Disable'}</button>` : ''}</td></tr>`; }).join('')}
+   </tbody></table></div>
+   <div class="row" style="margin-top:10px"><button class="sm ghost" data-act="uAdd">Add another supervisor</button></div></div>`;
+}
+function pwDlg(uname, base) {
+  fDlg('Change admin password', [{ k: 'p1', label: 'New password (at least 8 characters)', type: 'password', req: 1 }, { k: 'p2', label: 'Repeat password', type: 'password', req: 1 }], async v => {
+    if (v.p1.length < 8) throw new Error('Use at least 8 characters'); if (v.p1 !== v.p2) throw new Error('The two passwords differ');
+    await setPassword('admin', { role: 'admin', name: 'Admin' }, v.p1); toast('Admin password changed');
+  }, { ok: 'Save password' });
+}
+async function issuePw(uname, base) {
+  const pw = randPw(); const cur = S.users[uname] || {};
+  await setPassword(uname, { ...base, role: 'sup', email: emailOf(uname), active: cur.active === false ? false : true }, pw, true);
+  openDlg(`<h3 style="margin:0">Password for ${esc(base.name)}</h3><p class="sm">Username: <b>${esc(emailOf(uname))}</b></p><p style="font:600 22px/1.2 ui-monospace,monospace;letter-spacing:.06em;background:#eef4f6;padding:10px 14px;border-radius:8px;user-select:all" id="pwShow">${esc(pw)}</p><p class="mut sm">This is shown once. Copy it and send it to ${esc(base.name)} privately. It is stored only as a scrambled hash.</p><div class="row"><button type="button" class="ghost" data-act="pwCopy">Copy</button><button class="p" value="ok">Done</button></div>`, async () => {});
+}
+
+/* ---------- roster logic ---------- */
+const month = () => S.date.slice(0, 7);
+const dayIdx = iso => +iso.slice(8) - 1;
+/* INFORM duty-code list (reference): code, LT start-end, hours, OT hours, group E expat 9h / S Saudi 8h / O cancel day off (OT) */
+const INFORM = [["A31","0500-1700",12,3,"E"],["B4","1200-0000",12,3,"E"],["C31","1700-0500",12,3,"E"],["A5","0600-1400",8,0,"S"],["B15","1400-2200",8,0,"S"],["C25","2200-0600",8,0,"S"],["G35","0500-1300",8,2,"O"],["P10","1300-2100",8,2,"O"],["Y20","2100-0500",8,2,"O"],["A4","0600-1800",12,3,"E"],["B31","1200-1800",6,null,"E"],["C4","1800-0600",12,3,"E"],["A10","0700-1500",8,0,"S"],["B20","1500-2300",8,0,"S"],["C30","2300-0700",8,0,"S"],["G5","0600-1400",8,8,"O"],["P15","1400-2200",8,8,"O"],["Y25","2200-0600",8,8,"O"],["A9","0700-1900",12,3,"E"],["B5","1200-2000",8,null,"E"],["C9","1900-0700",12,3,"E"],["A15","0800-1600",8,0,"S"],["B25","1600-0000",8,0,"S"],["C35","0000-0800",8,0,"S"],["G10","0700-1500",8,8,"O"],["P20","1500-2300",8,8,"O"],["A14","0800-2000",12,3,"E"],["B2","1200-2200",10,null,"E"],["C14","2000-0800",12,3,"E"],["A20","0900-1700",8,0,"S"],["B30","1700-0100",8,0,"S"],["C40","0100-0900",8,0,"S"],["G15","0800-1600",8,8,"O"],["P25","1600-0000",8,8,"O"],["Y35","0000-0800",8,8,"O"],["A19","0900-2100",12,3,"E"],["B8","1300-0000",11,null,"E"],["C19","2100-0900",12,3,"E"],["G20","0900-1700",8,8,"O"],["P30","1700-0100",8,8,"O"],["Y36","0100-0900",8,8,"O"],["A24","1000-2200",12,3,"E"],["B9","1300-0100",12,3,"E"],["C24","2200-1000",12,3,"E"],["A50","0800-1630",8.5,0,"S"],["B50","1600-0030",8.5,0,"S"],["C50","0000-0830",8.5,0,"S"],["G7","0700-1700",10,10,"O"],["P12","1400-0000",10,10,"O"],["Y22","2200-0800",10,10,"O"],["A29","1100-2300",12,3,"E"],["B10","1300-2100",8,null,"E"],["C29","2300-1100",12,3,"E"],["A37","0600-1430",8.5,0,"S"],["B37","1400-2230",8.5,0,"S"],["C37","2200-0630",8.5,0,"S"],["G12","0800-1800",10,10,"O"],["P17","1500-0100",10,10,"O"],["Y27","2300-0900",10,10,"O"],["A38","0300-1500",12,3,"E"],["B6","1300-2200",9,null,"E"],["C34","0000-1200",12,3,"E"],["A36","0700-1530",8.5,0,"S"],["B36","1500-2330",8.5,0,"S"],["C36","2300-0730",8.5,0,"S"],["G4","0600-1800",12,12,"O"],["P14","1400-0200",12,12,"O"],["Y4","1800-0600",12,12,"O"],["B7","1300-2300",10,null,"E"],["C33","0000-1100",11,2,"E"],["G9","0700-1900",12,12,"O"],["P19","1500-0300",12,12,"O"],["Y9","1900-0700",12,12,"O"],["A60","0500-1400",9,0,"E"],["B12","1400-0000",10,1,"E"],["C3","1800-0500",11,2,"E"],["G14","0800-2000",12,12,"O"],["P24","1600-0400",12,12,"O"],["Y14","2000-0800",12,12,"O"],["A1","0600-1500",9,0,"E"],["B13","1400-0100",11,null,"E"],["C8","1900-0600",11,2,"E"],["G19","0900-2100",12,12,"O"],["Y19","2100-0900",12,12,"O"],["A6","0700-1600",9,0,"E"],["B14","1400-0200",12,3,"E"],["C13","2000-0700",11,2,"E"],["G29","1100-2300",12,12,"O"],["Y29","2300-1100",12,12,"O"],["A11","0800-1700",9,0,"E"],["B11","1400-2300",9,null,"E"],["C18","2100-0800",11,2,"E"],["G31","0500-1700",12,12,"O"],["Y31","1700-0500",12,12,"O"],["A16","0900-1800",9,0,"E"],["B46","1430-2230",8.5,null,"E"],["C23","2200-0900",11,2,"E"],["A21","1000-1900",9,0,"E"],["B16","1500-0000",9,0,"E"],["C28","2300-1000",11,2,"E"],["B17","1500-0100",10,1,"E"],["C32","0000-1000",10,1,"E"],["A3","0600-1700",11,2,"E"],["B18","1500-0200",11,null,"E"],["C2","1800-0400",10,1,"E"],["A8","0700-1800",11,2,"E"],["B19","1500-0300",12,3,"E"],["C7","1900-0500",10,1,"E"],["A13","0800-1900",11,2,"E"],["B38","1530-0030",9,null,"E"],["C12","2000-0600",10,1,"E"],["A18","0900-2000",11,2,"E"],["B34","1530-2330",8,null,"E"],["C17","2100-0700",10,1,"E"],["B21","1600-0100",9,null,"E"],["C22","2200-0800",10,1,"E"],["A7","0700-1700",10,1,"E"],["B22","1600-0200",10,null,"E"],["C27","2300-0900",10,1,"E"],["A12","0800-1800",10,1,"E"],["B23","1600-0300",11,null,"E"],["C52","0000-0900",9,0,"E"],["B24","1600-0400",12,3,"E"],["C1","1800-0300",9,0,"E"],["B26","1700-0200",9,null,"E"],["C6","1900-0400",9,0,"E"],["A39","0400-1600",12,null,"E"],["B27","1700-0300",10,null,"E"],["C11","2000-0500",9,0,"E"],["A35","0500-1300",8,null,"E"],["B1","1200-0900",9,0,"E"],["C16","2100-0600",9,0,"E"],["A2","0600-1600",10,null,"E"],["C21","2200-0700",9,0,"E"],["C26","2300-0800",9,0,"E"],["A40","0730-1530",8,null,"E"],["C39","2330-0730",9,null,"E"],["A34","0900-1500",6,null,"E"],["C46","2230-0830",8.5,null,"E"],["A17","0900-1900",10,null,"E"],["C51","2330-0800",8.5,null,"E"],["A33","1000-1700",7,null,"E"],["C5","1800-0200",8,null,"E"],["A25","1000-1800",8,null,"E"],["C10","1900-0300",8,null,"E"],["C15","2000-0400",8,null,"E"],["A22","1000-2000",10,null,"E"],["C43","2030-0430",8,null,"E"],["A23","1000-2100",11,null,"E"],["C20","2100-0500",8,null,"E"],["A30","1100-1900",8,null,"E"],["C49","2130-0530",null,null,"E"],["A26","1100-2000",9,null,"E"],["A27","1100-2100",10,null,"E"],["A28","1100-2200",11,null,"E"]];
+const INF = Object.fromEntries(INFORM.map(r => [r[0], r]));
+const INF_G = { E: 'Expat 9h', S: 'Saudi 8h', O: 'Cancel day off (OT)' };
+const infSpan = c => { const r = INF[(c || '').toUpperCase()]; if (!r) return null; const [a, b] = r[1].split('-').map(x => +x.slice(0, 2) * 60 + +x.slice(2)); return { a, b: b <= a ? b + 1440 : b }; };
+const letter0 = code => { const sp = infSpan(code); if (!sp) return ''; const h = Math.floor(sp.a / 60) % 24; return h >= 3 && h < 11 ? 'A' : h >= 11 && h < 19 ? 'B' : 'C'; };
+const letter = code => letter1(code) || letter0(code);
+const letter1 = code => { const c = (code || '').toUpperCase(); if (OFF.has(c)) return ''; const m = c.match(/^([A-Z])(\d+)/); if (!m) return ''; const L = m[1]; if ('ABC'.includes(L)) return L; if ('GERP'.includes(L)) return L === 'P' ? 'B' : 'A'; if ('SH'.includes(L)) return L === 'S' ? 'B' : 'C'; if ('TYH'.includes(L)) return 'C'; return ''; };
+const staffOf = f => S.roster[f] || [];
+const codeFor = (f, st, iso) => { const a = ((S.adj[f] || {})[iso] || {})[st.id]; if (a) return a.code; return iso.slice(0, 7) === S.rmeta[f + 'm'] ? (st.codes[dayIdx(iso)] || '') : ''; };
+const shortNames = {};
+function buildShort() {
+  for (const f in S.roster) {
+    const cnt = {}; staffOf(f).forEach(s => { const k = first(s.name); cnt[k] = (cnt[k] || 0) + 1; });
+    staffOf(f).forEach(s => { const d = S.dir[s.id]; const k = first(s.name); shortNames[s.id] = (d && d.short) || (cnt[k] > 1 ? k + ' ' + (s.name.split(/[ ,.]+/)[1] || '').slice(0, 1) + '.' : k); });
+  }
+}
+function first(n) { const p = String(n).replace(/,/g, ' ').split(/\s+/).filter(Boolean); const w = /^(AL|A\.|MOHAMED|MOHAMMED|MUHAMMED|MUHAMAD|ABDUL)$/i.test(p[0]) && p[1] ? p[1] : p[0]; return (w || '').replace(/\./g, '').toUpperCase(); }
+const exName = id => { const n = String(id).slice(2).replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, c => c.toUpperCase()); return n + ' (former staff)'; };
+const isEx = id => typeof id === 'string' && id.startsWith('X-');
+const sn = id => shortNames[id] || ((S.dir || {})[id] || {}).short || ((S.dir || {})[id] || {}).name || (isEx(id) ? exName(id) : id);
+const attFor = (id, iso) => S.att.find(a => a.staffId === id && a.date === iso);
+const SH_START = { A: 420, B: 900, C: 1380 }; // LT minutes
+function onDuty(f, iso, sh) {
+  const L = staffOf(f).map(st => ({ st, code: codeFor(f, st, iso) })).filter(x => letter(x.code) === sh);
+  /* long duties (e.g. A14 0800-2000, B19 1500-0300) carry on into the next shift when they cover 3 h or more of it */
+  const psh = sh === 'A' ? 'C' : sh === 'B' ? 'A' : 'B', piso = sh === 'A' ? addDays(iso, -1) : iso, nst = SH_START[sh] + (sh === 'A' ? 1440 : 0);
+  staffOf(f).forEach(st => { if (L.some(x => x.st.id === st.id)) return; const c = codeFor(f, st, piso); if (letter(c) !== psh) return; const sp = infSpan(c); if (!sp) return; let a = sp.a, b = sp.b; if (psh === 'C' && a < 720) { a += 1440; b += 1440; } if (b - nst >= 180) L.push({ st, code: c, cont: psh }); });
+  return L.map(x => ({ ...x, att: iso === S.date ? attFor(x.st.id, iso) : null }));
+}
+const isSup = st => /SUP|DM/.test(st.role || '') || /_SUP/.test(st.group || '');
+
+/* ---------- LC training record (supervisor reference only, never in shared exports) ---------- */
+const tKey = a => String(a || '').toUpperCase().split(/[ (]/)[0];
+const trnOf = id => (S.trn && S.trn.staff && S.trn.staff[String(id)]) || null;
+const isDate = v => /^\d{4}-\d{2}-\d{2}$/.test(v || '');
+const fmtD = iso => { if (!isDate(iso)) return iso || ''; const [y, m, d] = iso.split('-'); return d + 'JANFEBMARAPRMAYJUNJULAUGSEPOCTNOVDEC'.substr((+m - 1) * 3, 3) + y.slice(2); };
+const daysTo = iso => isDate(iso) ? Math.round((new Date(iso + 'T12:00') - new Date(S.date + 'T12:00')) / 864e5) : null;
+const trnAir = () => { const t = S.trn; if (!t) return new Set(); return new Set([...(t.cols || []), ...(t.famCols || [])].map(tKey)); };
+// status of one agent for one airline: lic (valid licence/user), exp (licence expired), fam (familiar), none (in record but no cover), null (not tracked)
+function trnStatus(id, al) {
+  const r = trnOf(id), A = tKey(al); if (!r || !trnAir().has(A)) return null;
+  const v = (r.lic || {})[A];
+  if (v) { if (isDate(v) && daysTo(v) < 0) return (r.fam || []).includes(A) ? 'fam' : 'exp'; return 'lic'; }
+  return (r.fam || []).includes(A) ? 'fam' : 'none';
+}
+const TRN_TXT = { lic: 'Licensed', fam: 'Familiar', exp: 'Licence expired', none: 'No licence or familiarity on record' };
+const TRN_MARK = { lic: '✓ ', fam: '~ ', exp: '! ', none: '✗ ' };
+function trnLine(id) {
+  const r = trnOf(id); if (!r) return S.trn ? '<div class="trn mut">No training record</div>' : '';
+  const dg = r.dg ? (daysTo(r.dg) < 0 ? `<b class="x">DG exp ${fmtD(r.dg)}</b>` : daysTo(r.dg) <= 60 ? `<b class="w">DG ${fmtD(r.dg)}</b>` : `DG ${fmtD(r.dg)}`) : '<b class="x">No DG</b>';
+  const lic = Object.entries(r.lic || {}).map(([a, v]) => isDate(v) && daysTo(v) < 0 ? `<s class="x" title="Expired ${fmtD(v)}">${esc(a)}</s>` : isDate(v) && daysTo(v) <= 60 ? `<b class="w" title="Expires ${fmtD(v)}">${esc(a)}</b>` : esc(a));
+  const fam = (r.fam || []).filter(a => !(r.lic || {})[a]);
+  return `<div class="trn">${dg}${lic.length ? ' · Lic ' + lic.join(' ') : ''}${fam.length ? ` · <span class="mut">Fam ${esc(fam.join(' '))}</span>` : ''}</div>`;
+}
+
+/* ---------- flights ---------- */
+const fKey = f => f.task ? 'TASK' + f.task + '-0' : f.grp ? 'XYGRP-0' : `${f.al}${f.no}${f.arr ? 'A' : ''}-${f.std}${f.d ? '+' : ''}`;
+const fName = f => f.task ? f.label : f.grp ? `XY flights (${f.n})` : `${f.al}${f.no}${f.arr ? ' ARR' : ''}`;
+function inWindow(f, sh) {
+  const [a, b] = S.set.win[sh];
+  if (sh === 'C') return (!f.d && f.std >= a) || (f.d && f.std <= b);
+  return !f.d && f.std >= a && f.std <= b;
+}
+const LC_TASKS = [{ task: 'SITA', label: 'SITA' }, { task: 'SITAH', label: 'SITA Hajj' }];
+const fSort = (x, y) => (x.d || 0) - (y.d || 0) || x.std - y.std;
+const etdOf = f => f.etd == null ? null : { ...f, std: f.etd, d: (f.d || 0) || (f.etd < f.std - 600 ? 1 : 0) };
+const shiftDeps = sh => ((S.dfs && S.dfs.flights) || []).map(f => inWindow(f, sh) ? f : (etdOf(f) && inWindow(etdOf(f), sh) ? { ...f, moved: SH_ORDER.find(x => inWindow(f, x)) || '' } : null)).filter(Boolean).sort(fSort);
+const shiftArrs = sh => ((S.dfs && S.dfs.arr) || []).filter(f => inWindow(f, sh)).sort(fSort);
+/* LC task list: departures; XY departures grouped as one task unless the supervisor takes a flight out; arrivals only when the supervisor picks them */
+const shiftFlights = sh => {
+  const al = allocOf(sh, 'LC'), out = new Set(al.xyOut || []), pick = new Set(al.arrPick || []);
+  const dep = shiftDeps(sh), xy = dep.filter(f => f.al === 'XY' && !out.has(fKey(f)));
+  const L = dep.filter(f => !(f.al === 'XY' && !out.has(fKey(f))));
+  if (xy.length) L.push({ al: 'XY', no: 'GRP', grp: true, n: xy.length, std: xy[0].std, d: xy[0].d || 0, last: xy[xy.length - 1], type: 'SKD', dest: `${hhmm(xy[0].std)}–${hhmm(xy[xy.length - 1].std)} UTC`, list: xy.map(fName) });
+  shiftArrs(sh).forEach(f => { if (pick.has(fKey(f))) L.push(f); });
+  L.sort(fSort);
+  return [...LC_TASKS.map(t => ({ ...t, al: '', no: '', std: 0, d: 0, type: 'TASK' })), ...L];
+};
+const allocPath = (sh, f = S.func) => `alloc/${S.date}-${f}-${sh}`;
+const allocOf = (sh, f = S.func) => S.alloc[f + sh] || { date: S.date, func: f, shift: sh, sup: '', assign: {}, duty: {}, note: {}, extra: [], events: '', briefing: '' };
+let saveT = {};
+const allocEdit = {};
+function saveAlloc(a) { a.month = a.date.slice(0, 7); S.alloc[a.func + a.shift] = a; allocEdit[a.func + a.shift] = Date.now(); clearTimeout(saveT[a.shift]); saveT[a.shift] = setTimeout(() => { allocEdit[a.func + a.shift] = Date.now(); return Store.set(`alloc/${a.date}-${a.func}-${a.shift}`, a).then(() => toast('Allocation saved'), e => toast('Not saved: ' + (e.message || e))); }, 600); }
+
+/* ---------- loading ---------- */
+let loadedMonth = '';
+function subscribe() {
+  Store.clear();
+  const m = month();
+  Store.watchQuery('users', 'kind', 'user', d => { S.users = {}; d.forEach(u => S.users[u._id] = { ...u, user: u._id }); S.usersLoaded = true; render(); });
+  Store.watchQuery('changelog', 'month', m, d => { S.clog = d; if (view === 'log') render(); });
+  Store.watchDoc('settings/main', d => { S.set = { ...DEF_SET, ...(d || {}), win: { ...DEF_SET.win, ...((d || {}).win || {}) }, to: { ...DEF_SET.to, ...((d || {}).to || {}) } }; render(); });
+  Store.watchQuery('roster', 'month', m, docs => {
+    S.roster = { LC: [], FIC: [], DM: [] };
+    docs.sort((a, b) => a.part - b.part).forEach(d => { if (d.func === 'TRC') return; (S.roster[d.func] = S.roster[d.func] || []).push(...d.staff.filter(x => !EXCL.has(String(x.id)) && (d.func === 'DM' || !exclGroup(x.group)))); S.rmeta[d.func] = d; S.rmeta[d.func + 'm'] = d.month; });
+    buildShort(); render();
+  });
+  Store.watchQuery('adj', 'month', m, docs => { S.adj = {}; docs.forEach(d => { ((S.adj[d.func] = S.adj[d.func] || {}))[d.date] = d.changes || {}; }); render(); });
+  Store.watchQuery('dir', 'kind', 'staff', docs => { S.dir = {}; docs.forEach(d => S.dir[d.id] = d); buildShort(); render(); });
+  Store.watchDoc('dfs/' + S.date, d => { S.dfs = d; render(); });
+  for (const f of FL) for (const sh of 'ABC') Store.watchDoc(`alloc/${S.date}-${f}-${sh}`, d => { if (Date.now() - (allocEdit[f + sh] || 0) < 3000) return; /* our own edit is still being saved: don't let an older copy overwrite it */ if (d) S.alloc[f + sh] = d; else delete S.alloc[f + sh]; render(); });
+  Store.watchQuery('ot', 'date', S.date, d => { S.ot = d; render(); });
+  Store.watchQuery('att', 'date', S.date, d => { S.att = d; render(); });
+  Store.watchQuery('audit', 'date', S.date, d => { S.audits = d; render(); });
+  Store.watchDoc('fic/' + S.date, d => { S.fic = d; render(); });
+  Store.watchDoc('lcrep/' + S.date, d => { S.lcrep = d; render(); });
+  Store.watchDoc('training/lc', d => { S.trn = d; render(); });
+  Store.watchQuery('shiftlog', 'month', m, docs => { S.logs = {}; docs.forEach(d => { S.logs[d._id] = d; }); render(); });
+  S.prevLogs = {}; const pd = addDays(S.date, -1); if (pd.slice(0, 7) !== m) for (const f of FL) for (const sh of SH_ORDER) Store.watchDoc(`shiftlog/${pd}-${sh}-${f}`, d => { if (d) S.prevLogs[`${pd}-${sh}-${f}`] = d; render(); });
+  Store.watchQuery('delay', 'date', S.date, d => { S.delays = d; render(); });
+  Store.watchQuery('lead', 'date', S.date, d => { S.lead = {}; d.forEach(x => S.lead[x.shift] = x); render(); });
+  Store.watchQuery('issue', 'date', S.date, d => { S.issues = d; render(); });
+  Store.watchQuery('issue', 'month', m, d => { S.monthIss = d; if (view === 'kpi') render(); });
+  Store.watchQuery('prac', 'kind', 'prac', d => { S.prac = {}; d.forEach(x => S.prac[x._id] = x); if (view === 'kpi') render(); });
+  Store.watchDoc('settings/kpi', d => { S.kpiSet = d; if (view === 'kpi') render(); });
+  RD = { key: '', data: null, loading: false };
+  S.monthOT = S.monthAtt = null;
+  Store.watchQuery('ot', 'month', m, d => { S.monthOT = d; });
+  Store.watchQuery('att', 'month', m, d => { S.monthAtt = d; });
+  loadedMonth = m;
+}
+
+/* ---------- shift leads: replace the rostered LC/FIC supervisor or TRC DM, add a second supervisor ---------- */
+const leadOf = sh => (S.lead || {})[sh] || null;
+const sup2Of = (sh, f) => { const L = leadOf(sh); return L && L[f + '2'] ? L[f + '2'] : ''; };
+const supTxt = (sh, f) => { const a = supOf(sh, f), b = sup2Of(sh, f); return b ? `${a || '-'} + ${b} (2nd${leadOf(sh)[f + '2r'] ? ', ' + leadOf(sh)[f + '2r'] : ''})` : a; };
+function leadDlg() {
+  const sh = S.shift, L = leadOf(sh) || {}, nm = f => staffOf(f).slice().sort((a, b) => isSup(b) - isSup(a) || a.name.localeCompare(b.name)).map(s => s.name);
+  const dms = staffOf('DM').map(s => s.name);
+  fDlg(`Shift leads · ${SHN[sh]} ${sh} · ${dLabel(S.date)}`, [
+    { k: 'LC', label: `LC supervisor (rostered: ${(onDuty('LC', S.date, sh).find(d => isSup(d.st)) || { st: { name: '-' } }).st.name})`, val: L.LC || '', list: nm('LC'), ph: 'leave empty to keep the rostered name' },
+    { k: 'FIC', label: `FIC supervisor (rostered: ${(onDuty('FIC', S.date, sh).find(d => isSup(d.st)) || { st: { name: '-' } }).st.name})`, val: L.FIC || '', list: nm('FIC'), ph: 'leave empty to keep the rostered name' },
+    { k: 'DM', label: `TRC duty manager (rostered: ${(staffOf('DM').length ? onDuty('DM', S.date, sh) : []).map(d => d.st.name).join(' / ') || '-'})`, val: L.DM || '', list: dms, ph: 'leave empty to keep the rostered name' },
+    { k: 'why', label: 'Reason for the change', type: 'select', val: L.why || '', opts: [['', 'No change / choose…'], 'Sick leave', 'Vacation', 'Training', 'Shift swap', 'Other'] },
+    { k: 'LC2', label: 'Second LC supervisor (optional)', val: L.LC2 || '', list: nm('LC') },
+    { k: 'LC2r', label: 'Second LC supervisor works on', type: 'select', val: L.LC2r || '', opts: [['', 'Supervision only'], ['Flight line', 'Flight line (can be allocated flights)'], ...FUNCS.LC.duties.filter(x => !/^(Flights|Supervisor)$/.test(x))] },
+    { k: 'FIC2', label: 'Second FIC supervisor (optional)', val: L.FIC2 || '', list: nm('FIC') },
+    { k: 'FIC2r', label: 'Second FIC supervisor location', type: 'select', val: L.FIC2r || '', opts: [['', 'Supervision only'], ...FUNCS.FIC.duties] },
+    byField(L.by)], async v => {
+    if ((v.LC || v.FIC || v.DM) && !v.why) throw new Error('Choose the reason for the change');
+    setMe(v.by); const doc = { date: S.date, month: month(), shift: sh, ...v, at: nowStamp() };
+    await Store.set(`lead/${S.date}-${sh}`, doc);
+    // put a second supervisor on the team, with his line or location
+    for (const f of FL) { const n = v[f + '2'], st = n && staffOf(f).find(s => s.name === n); if (!st) continue;
+      const al = structuredClone(allocOf(sh, f)); if (!onDuty(f, S.date, sh).some(d => d.st.id === st.id)) al.extra = [...new Set([...(al.extra || []), st.id])];
+      const r = v[f + '2r']; al.duty = al.duty || {}; if (r && r !== 'Flight line') al.duty[st.id] = r; else if (al.duty[st.id] === 'Supervisor') delete al.duty[st.id];
+      S.alloc[f + sh] = al; await Store.set(`alloc/${S.date}-${f}-${sh}`, { ...al, month: month() }); }
+    toast('Shift leads saved');
+  }, { pre: '<p class="mut sm" style="margin:0">Use this when the rostered supervisor or TRC duty manager is off (sick leave, vacation, training). The names here replace the rostered ones on My shift and in every report.</p>', ok: 'Save' });
+}
+
+/* ---------- excuse (once a month) and one-day vacation need a justification ---------- */
+const EXC = new Set(['EXCUSE IN', 'EXCUSE OUT']);
+function attGate(id, status, remarks) {
+  if (!EXC.has(status) && status !== 'VAC') return setAtt(id, status, remarks);
+  const f = S.func, s = staffOf(f).find(x => x.id === id) || { name: id };
+  if (EXC.has(status)) {
+    const prev = (S.monthAtt || []).filter(a => a.staffId === id && EXC.has(a.status) && a.date !== S.date);
+    if (prev.length && !isAdmin()) { toast(`${s.name} already had an excuse this month (${prev.map(p => fmtD(p.date) + ' ' + p.status).join(', ')}). Only one per month; ask an admin.`); render(); return; }
+    fDlg(`${status} · ${s.name}`, [{ k: 'time', label: status === 'EXCUSE IN' ? 'Arrives at (LT)' : 'Leaves at (LT)', req: 1, ph: 'e.g. 0930' }, { k: 'just', label: 'Justification (mandatory)', type: 'textarea', req: 1, ph: 'Reason given by the staff member and any proof seen' }],
+      async v => { await setAtt(id, status, `${status === 'EXCUSE IN' ? 'Arrives' : 'Leaves'} ${v.time} LT · ${v.just}`, { just: v.just, time: v.time, override: prev.length ? 'Admin allowed a 2nd excuse' : '' }); },
+      { pre: `<p class="mut sm" style="margin:0">One excuse (in or out) per staff member per month.${prev.length ? ` <b class="x">Already used this month: ${esc(prev.map(p => fmtD(p.date)).join(', '))}. You are an admin, so you can still allow it.</b>` : ''}</p>`, ok: 'Save excuse' });
+  } else {
+    fDlg(`Vacation (1 day) · ${s.name}`, [{ k: 'noBan', label: 'I confirmed with administration that there is no vacation ban on this date', type: 'check' }, { k: 'conf', label: 'Confirmed with (name in administration)', req: 1 }, { k: 'just', label: 'Justification (mandatory)', type: 'textarea', req: 1 }],
+      async v => { if (!v.noBan) throw new Error('Tick the confirmation that administration has no vacation ban'); await setAtt(id, 'VAC', `1 day ${fmtD(S.date)} · no ban confirmed with ${v.conf} · ${v.just}`, { just: v.just, noBan: true, confWith: v.conf }); },
+      { pre: `<p class="mut sm" style="margin:0">Vacation is one day at a time: this covers <b>${esc(dLabel(S.date))}</b> only.</p>`, ok: 'Save vacation' });
+  }
+  setTimeout(() => { const c = $('#dCancel'); if (c) c.addEventListener('click', () => render()); }, 0);
+}
+
+/* ---------- transfers, shadows and flight-line moves (LC allocation) ---------- */
+function availTeam(sh = S.shift) {
+  const f = S.func, al = allocOf(sh); const extra = (al.extra || []).map(id => staffOf(f).find(s => s.id === id)).filter(Boolean).map(st => ({ st, code: 'EXT', att: attFor(st.id, S.date) }));
+  return [...onDuty(f, S.date, sh), ...extra].filter(d => !(d.att && UNAV.has(d.att.status)));
+}
+const stdVal = (k, sh) => { const [, t = '0'] = String(k).split('-'); const n = +t.replace('+', '') || 0; return (t.includes('+') || (sh === 'C' && n < 2300) ? 2400 : 0) + n; };
+const afterVal = (v, sh) => { const n = +String(v || '').replace(/\D/g, ''); if (!String(v || '').trim()) return -1; return (sh === 'C' && n < 2300 ? 2400 : 0) + n; };
+const pplOpts = (excl, al) => [['', 'Choose…'], ...availTeam().filter(d => !excl.includes(d.st.id)).sort((a, b) => (al.sup === b.st.name) - (al.sup === a.st.name) || sn(a.st.id).localeCompare(sn(b.st.id))).map(d => [d.st.id, `${sn(d.st.id)}${isSup(d.st) || al.sup === d.st.name ? ' · SUP' : ''} · ${d.code}`])];
+const logMove = (al, o) => { al.moves = [...(al.moves || []), { ...o, by: me(), at: nowStamp() }]; };
+function chipDlg(k, i) {
+  const al0 = allocOf(S.shift), a = (al0.assign[k] || [])[+i]; if (!a) return;
+  const fl = shiftFlights(S.shift).find(x => fKey(x) === k), flt = fl ? fName(fl) : k.split('-')[0];
+  fDlg(`${flt} · ${sn(a.id)}`, [
+    { k: 'mode', label: 'What do you want to do?', type: 'select', val: 'transfer', opts: [['transfer', 'Transfer this flight to another agent'], ['shadow', 'Add a shadow (assist, or train a new agent)'], ['role', 'Change role only'], ['remove', 'Remove from this flight']] },
+    { k: 'to', label: 'Agent (you can pick yourself, the supervisor)', type: 'select', opts: pplOpts((al0.assign[k] || []).map(x => x.id), al0) },
+    { k: 'role', label: `Role of ${sn(a.id)}`, type: 'select', val: a.role || '', opts: [['', 'Normal'], 'H/O', 'T/O', 'PRE', 'OJT', 'Shadow'] },
+    { k: 'why', label: 'Reason (optional)', ph: 'e.g. sick on duty, workload, training on ' + (fl ? fl.al : '') }],
+    async v => {
+      const al = structuredClone(allocOf(S.shift)), as = al.assign[k] = al.assign[k] || [], cur = as.findIndex(x => x.id === a.id); if (cur < 0) throw new Error('This flight changed meanwhile, try again');
+      if ((v.mode === 'transfer' || v.mode === 'shadow') && !v.to) throw new Error('Choose the agent');
+      if (v.mode === 'transfer') { if (as.some(x => x.id === v.to)) as.splice(cur, 1); else as[cur] = { id: v.to, role: v.role === 'Shadow' ? '' : v.role }; logMove(al, { type: 'transfer', k, flt, from: a.id, to: v.to, why: v.why }); }
+      else if (v.mode === 'shadow') { as[cur].role = v.role; as.push({ id: v.to, role: 'Shadow' }); logMove(al, { type: 'shadow', k, flt, from: a.id, to: v.to, why: v.why }); }
+      else if (v.mode === 'remove') { as.splice(cur, 1); logMove(al, { type: 'remove', k, flt, from: a.id, why: v.why }); }
+      else as[cur].role = v.role;
+      saveAlloc(al); render();
+    }, { ok: 'Apply' });
+}
+function lineDlg(id, spread) {
+  const sh = S.shift, al0 = allocOf(sh), mine = shiftFlights(sh).filter(x => (al0.assign[fKey(x)] || []).some(a => a.id === id && a.role !== 'Shadow'));
+  const pre = `<p class="sm" style="margin:0"><b>${esc(sn(id))}</b> has ${mine.length} flight(s): ${esc(mine.map(x => hhmm(x.std) + ' ' + fName(x)).join(', '))}</p>`;
+  const fields = [];
+  if (!spread) fields.push({ k: 'mode', label: 'Move or swap', type: 'select', val: 'move', opts: [['move', 'Move these flights to another agent'], ['swap', 'Swap the full flight line with another agent']] }, { k: 'to', label: 'Other agent', type: 'select', req: 1, opts: pplOpts([id], al0) });
+  fields.push({ k: 'after', label: 'Only flights with STD at or after (UTC), leave empty for all', ph: 'e.g. 1130', type: 'text' }, { k: 'why', label: 'Reason', ph: 'e.g. sick on duty at 1100 LT' });
+  fDlg(spread ? `Spread ${sn(id)}'s flights` : `Move or swap ${sn(id)}'s flights`, fields, async v => {
+    const al = structuredClone(allocOf(sh)), from = afterVal(v.after, sh); let n = 0;
+    const inScope = k => stdVal(k, sh) >= from;
+    Object.entries(al.assign).forEach(([k, as]) => {
+      if (!inScope(k)) return;
+      if (spread) { const j = as.findIndex(a => a.id === id && a.role !== 'Shadow'); if (j >= 0) { as.splice(j, 1); n++; } return; }
+      if (v.mode === 'swap') { as.forEach(a => { if (a.id === id) { a.id = v.to; n++; } else if (a.id === v.to) { a.id = id; n++; } }); }
+      else { const j = as.findIndex(a => a.id === id); if (j >= 0) { if (as.some(a => a.id === v.to)) as.splice(j, 1); else as[j].id = v.to; n++; } }
+      al.assign[k] = as.filter((a, x, arr) => arr.findIndex(b => b.id === a.id) === x);
+    });
+    logMove(al, { type: spread ? 'spread' : v.mode === 'swap' ? 'swap line' : 'move line', from: id, to: v.to || '', after: v.after, why: v.why, n });
+    saveAlloc(al);
+    if (spread) { setTimeout(() => autoAllocate(), 50); toast(`${sn(id)} taken off ${n} flight(s); spreading them now`); } else { render(); toast(`${n} flight assignment(s) changed`); }
+  }, { pre, ok: spread ? 'Take off and spread' : 'Apply' });
+}
+
+/* ---------- flight issues (supervisor entry) and staff KPI (admin only) ---------- */
+const ISS = { sgsDelay: 'LS delay, SGS related', complaint: 'Airline complaint', fail: 'Staff error or failure (other)' };
+const DEF_KPI = { w: {}, prac: [], pf: {}, pracPts: 10, pen: { sgsDelay: 5, complaint: 5, fail: 3, pracLate: 3 } };
+const PF = { '': 'None', M: 'Monthly', Q: 'Quarterly' };
+const pfOf = (K, al) => (K.pf || {})[al] || ((K.prac || []).includes(al) ? 'M' : '');
+const lastDay = ym => { const [y, m] = ym.split('-').map(Number); return `${ym}-${pad(new Date(y, m, 0).getDate())}`; };
+const periodOf = (m, f) => { const [y, mo] = m.split('-').map(Number); if (f === 'M') return { key: m, label: fmtD(m + '-01').slice(2), due: lastDay(m) }; const q = Math.ceil(mo / 3); return { key: `${y}-Q${q}`, label: `Q${q} ${y}`, due: lastDay(`${y}-${pad(q * 3)}`) }; };
+const validLic = (id, al) => { const t = trnOf(id), v = t && (t.lic || {})[al]; return !!v && !(isDate(v) && daysTo(v) < 0); };
+// practice loadsheets due in month m: one item per agent x practice airline (quarterly items show in all 3 months, penalty counts in the quarter-end month)
+function pracItems(m = month()) {
+  const K = kpiSet(), today = todayISO(), out = [];
+  const airs = Object.keys({ ...(K.pf || {}), ...Object.fromEntries((K.prac || []).map(a => [a, 1])) }).filter(a => pfOf(K, a));
+  staffOf('LC').forEach(st => airs.forEach(al => { if (!validLic(st.id, al)) return; const f = pfOf(K, al), P = periodOf(m, f), doc = S.prac[`${P.key}-${st.id}-${al}`] || null;
+    const del = doc && doc.delivered, late = del ? Math.max(0, Math.round((new Date(del + 'T12:00') - new Date(P.due + 'T12:00')) / 864e5)) : null;
+    const status = del ? (late ? 'late' : 'ok') : today > P.due ? 'missing' : 'pending';
+    out.push({ id: st.id, name: st.name, al, f, P, doc, late, status, counts: P.due.slice(0, 7) === m }); }));
+  return out.sort((a, b) => a.name.localeCompare(b.name) || a.al.localeCompare(b.al));
+}
+const PST = { ok: ['ok', 'Delivered on time'], late: ['am', 'Late'], missing: ['bad', 'Not delivered'], pending: ['', 'Pending'] };
+const kpiSet = () => ({ ...DEF_KPI, ...(S.kpiSet || {}), pen: { ...DEF_KPI.pen, ...((S.kpiSet || {}).pen || {}) } });
+const alOfKey = k => String(k).slice(0, 2);
+const issFor = k => (S.issues || []).filter(x => x.date === S.date && x.shift === S.shift && x.k === k);
+function issueDlg(k, id) {
+  const ex = id ? (S.issues || []).find(x => x._id === id) : null;
+  const al = allocOf(S.shift), fl = shiftFlights(S.shift).find(x => fKey(x) === k);
+  const flt = ex ? ex.flt : fl ? fName(fl) : k.split('-')[0];
+  let ids = (al.assign[k] || []).map(a => a.id); if (ex) ids = [...new Set([...ids, ...ex.staff])];
+  if (!ids.length) ids = onDuty('LC', S.date, S.shift).map(d => d.st.id);
+  const fields = [
+    ...ids.map(i => ({ k: 's_' + i, label: `${sn(i)} · ${(staffOf('LC').find(s => s.id === i) || {}).name || i}`, type: 'check', val: ex ? ex.staff.includes(i) : (al.assign[k] || []).length === 1 })),
+    { k: 'type', label: 'What happened', type: 'select', req: 1, val: ex ? ex.type : '', opts: [['', 'Choose…'], ...Object.entries(ISS)] },
+    { k: 'mins', label: 'Delay minutes (if a delay)', type: 'number', val: ex ? ex.mins : '' },
+    { k: 'comment', label: 'What happened (mandatory)', type: 'textarea', req: 1, val: ex ? ex.comment : '', ph: 'Facts: time, what went wrong, who was involved, impact on the flight' },
+    { k: 'action', label: 'Supervisor action (mandatory)', type: 'textarea', req: 1, val: ex ? ex.action : '', ph: 'e.g. verbal warning, briefing given, retraining requested, reported to duty manager' },
+    byField(ex ? ex.by : '')];
+  const pre = `<p class="sm" style="margin:0"><b>${esc(flt)}</b> · ${esc(dLabel(S.date))} · shift ${esc(S.shift)}</p><p class="mut sm" style="margin:4px 0 0">Tick the agent(s) responsible. This counts against their monthly KPI. It is seen by supervisors on this shift and by admins, and is never in the shared allocation or the exports.</p>`;
+  fDlg(ex ? 'Edit flight issue' : 'Report a flight issue', fields, async v => {
+    const staff = ids.filter(i => v['s_' + i]); if (!staff.length) throw new Error('Tick at least one agent');
+    if (!v.comment || !v.action) throw new Error('Comment and supervisor action are both required');
+    setMe(v.by); const nid = ex ? ex._id : uid();
+    await Store.set('issue/' + nid, { kind: 'issue', date: S.date, month: month(), shift: S.shift, func: 'LC', k, flt, al: fl ? fl.al : alOfKey(k), staff, type: v.type, mins: v.mins, comment: v.comment, action: v.action, by: v.by, at: ex ? ex.at : nowStamp(), edited: ex ? nowStamp() : '' });
+    toast('Issue recorded');
+  }, { pre, del: ex && (isAdmin() || ex.by === me()) ? async () => { await Store.del('issue/' + ex._id); toast('Issue removed'); } : null, ok: 'Save issue' });
+  if (ex && $('#dDel')) $('#dDel').textContent = 'Delete issue';
+}
+const issTag = k => issFor(k).map(x => `<button class="tag bad" style="border:0;cursor:pointer" data-act="issE" data-id="${esc(x._id)}" title="${esc(ISS[x.type] + ': ' + x.comment + ' · Action: ' + x.action + ' · by ' + x.by)}">⚑ ${esc(ISS[x.type].split(',')[0])} · ${esc(x.staff.map(sn).join(', '))}</button>`).join(' ');
+
+/* licence and DG reminders from the LC training record */
+function trnDue(days = 60) {
+  const t = S.trn, items = []; if (!t) return items;
+  const ros = new Set(staffOf('LC').map(s => s.id));
+  Object.entries(t.staff).forEach(([id, r]) => { if (EXCL.has(id)) return;
+    const add = (item, v) => { const n = daysTo(v); if (n !== null && n <= days) items.push({ id, name: r.name, item, v, n, onRos: ros.has(id) }); };
+    if (r.dg) add('DG', r.dg); Object.entries(r.lic || {}).forEach(([a, v]) => add(a, v)); });
+  return items.sort((a, b) => a.n - b.n);
+}
+
+/* ---------- admin analytics: any period (month, quarter, half year, 12 months, custom) from all saved records ---------- */
+const addMonths = (ym, n) => { const [y, m] = ym.split('-').map(Number); const d = new Date(y, m - 1 + n, 1); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; };
+let kpiP = { type: 'M', from: '', to: '' }, kpiFn = 'LC';
+function periodMonths() {
+  const m = month(), now = todayISO().slice(0, 7), [y, mo] = m.split('-').map(Number); let a, b;
+  if (kpiP.type === 'Q') { const q = Math.ceil(mo / 3); a = `${y}-${pad(q * 3 - 2)}`; b = `${y}-${pad(q * 3)}`; }
+  else if (kpiP.type === 'H') { a = mo <= 6 ? `${y}-01` : `${y}-07`; b = mo <= 6 ? `${y}-06` : `${y}-12`; }
+  else if (kpiP.type === 'Y') { a = addMonths(m, -11); b = m; }
+  else if (kpiP.type === 'C') { a = kpiP.from || m; b = kpiP.to || m; if (a > b) [a, b] = [b, a]; }
+  else { a = b = m; }
+  if (b > now) b = now < a ? a : now;
+  const out = []; for (let x = a; x <= b && out.length < 36; x = addMonths(x, 1)) out.push(x); return out;
+}
+const perLabel = ms => ms.length === 1 ? fmtD(ms[0] + '-01').slice(2) : `${fmtD(ms[0] + '-01').slice(2)} – ${fmtD(ms[ms.length - 1] + '-01').slice(2)} (${ms.length} months)`;
+Store.queryOnce = async function (coll, field, val) {
+  const live = await this.queryOnce0(coll, field, val);
+  return HIST_COLLS.has(coll) ? Hist.merge(live, await Hist.query(coll, field, val)) : live;
+};
+Store.queryOnce0 = function (coll, field, val) {
+  if (!this.db) { const d = this.local(); return Promise.resolve(Object.keys(d).filter(k => k.startsWith(coll + '/') && k.split('/').length === 2 && d[k][field] === val).map(k => ({ ...d[k], _id: k.split('/')[1] }))); }
+  return new Promise(res => { let u = null, done = false; const fin = v => { if (done) return; done = true; res(v); setTimeout(() => { try { u && u(); } catch (e) {} }, 0); };
+    u = this.db.collection(coll).where(field, '==', val).onSnapshot(q => fin(q.docs.map(d => ({ ...d.data(), _id: d.id }))), () => fin([])); });
+};
+let RD = { key: '', data: null, loading: false };
+async function loadRange(force) {
+  const ms = periodMonths(), key = ms.join(','); if (RD.loading === key || (!force && RD.key === key && RD.data)) return;
+  RD = { key, data: null, loading: key }; render();
+  const C = ['alloc', 'att', 'ot', 'delay', 'issue', 'audit', 'shiftlog', 'lead', 'changelog', 'flog', 'occ', 'req', 'ack', 'efile'], D = Object.fromEntries(C.map(c => [c, []]));
+  await Promise.all(ms.flatMap(m => C.map(c => Store.queryOnce(c, 'month', m).then(r => D[c].push(...r)))));
+  // allocations saved before 21DEC26 have no month field: read those days one by one
+  const legacy = ms.filter(m => m <= '2026-12'), have = new Set(D.alloc.map(a => `${a.date}-${a.func}-${a.shift}`)), jobs = [];
+  legacy.forEach(m => { const [y, mo] = m.split('-').map(Number), nd = new Date(y, mo, 0).getDate(); for (let d = 1; d <= nd; d++) { const iso = `${m}-${pad(d)}`; if (iso > todayISO()) break; for (const f of FL) for (const sh of SH_ORDER) if (!have.has(`${iso}-${f}-${sh}`)) jobs.push(Store.getOnce(`alloc/${iso}-${f}-${sh}`).then(a => a && D.alloc.push({ ...a, date: a.date || iso, func: a.func || f, shift: a.shift || sh }))); } });
+  await Promise.all(jobs);
+  if (RD.loading === key) { RD = { key, data: D, loading: false }; render(); }
+}
+const NAMES = () => { const n = {}; ['LC', 'FIC', 'DM'].forEach(f => staffOf(f).forEach(s => n[s.id] = s.name)); Object.entries((S.trn || {}).staff || {}).forEach(([id, r]) => { if (!n[id]) n[id] = r.name; }); Object.values(S.dir || {}).forEach(d => { if (d && d.id && d.name && !n[d.id]) n[d.id] = d.name; }); return new Proxy(n, { get: (t, k) => k in t ? t[k] : (isEx(k) ? exName(k) : undefined) }); };
+const SUPN = () => new Set([...staffOf('LC'), ...staffOf('FIC')].filter(isSup).map(s => s.name));
+function staffStats(D, f) {
+  const K = kpiSet(), w = al => +(K.w[al] || 1), N = NAMES(), rows = {}, ms = periodMonths();
+  const row = id => rows[id] = rows[id] || { id, name: N[id] || id, flights: 0, shadow: 0, pts: 0, byAl: {}, duty: {}, supShifts: 0, deleg: 0, shifts: new Set(), iss: { sgsDelay: 0, complaint: 0, fail: 0 }, issList: [], att: {}, otMin: 0, otN: 0, audits: 0, pLate: 0 };
+  staffOf(f).forEach(st => row(st.id));
+  const supName = new Set(staffOf(f).filter(isSup).map(s => s.name));
+  D.alloc.filter(a => a.func === f).forEach(a => { const sk = a.date + a.shift;
+    Object.entries(a.assign || {}).forEach(([k, as]) => { const fs = (a.fst || {})[k]; if (fs === 'CANX' || fs === 'XXLD' || fs === 'DIV' || k.startsWith('TASK')) return; const al = alOfKey(k); (as || []).forEach(x => { const r = row(x.id); r.shifts.add(sk); if (x.role === 'Shadow') { r.shadow++; return; } r.flights++; r.pts += w(al); r.byAl[al] = (r.byAl[al] || 0) + 1; }); });
+    Object.entries(a.duty || {}).forEach(([id, d]) => { const r = row(id); r.shifts.add(sk); r.duty[d] = (r.duty[d] || 0) + 1; if (d === 'Supervisor' && !supName.has(r.name)) r.deleg++; });
+    if (a.sup) { const st = staffOf(f).find(s => s.name === a.sup); if (st) { const r = row(st.id); r.supShifts++; r.shifts.add(sk); if (!isSup(st)) r.deleg++; } } });
+  D.issue.filter(i => (i.func || 'LC') === f).forEach(i => i.staff.forEach(id => { const r = row(id); r.iss[i.type] = (r.iss[i.type] || 0) + 1; r.issList.push(i); }));
+  D.att.filter(a => a.func === f).forEach(a => { const r = row(a.staffId); r.att[a.status] = (r.att[a.status] || 0) + 1; });
+  D.ot.filter(o => o.func === f).forEach(o => { const r = row(o.staffId); r.otMin += +o.mins || 0; r.otN++; });
+  if (f === 'LC') D.audit.forEach(a => { row(a.staffId).audits++; });
+  const PI = f === 'LC' ? ms.flatMap(m => pracItems(m)) : [];
+  return Object.values(rows).map(r => {
+    const t = trnOf(r.id), prac = f === 'LC' ? Object.keys({ ...(K.pf || {}), ...Object.fromEntries((K.prac || []).map(a => [a, 1])) }).filter(al => pfOf(K, al) && validLic(r.id, al)).map(al => al + (pfOf(K, al) === 'Q' ? ' (Q)' : '')) : [];
+    const pracPts = Math.round(prac.reduce((s, a) => s + (/\(Q\)/.test(a) ? 1 / 3 : 1), 0) * (+K.pracPts || 0) * ms.length * 10) / 10;
+    const pLate = PI.filter(x => x.id === r.id && x.counts && (x.status === 'late' || x.status === 'missing')).length;
+    const penPts = Object.entries(r.iss).reduce((s, [ty, n]) => s + n * (+K.pen[ty] || 0), 0) + pLate * (+K.pen.pracLate || 0);
+    const st = staffOf(f).find(s => s.id === r.id);
+    return { ...r, shiftsN: r.shifts.size, sup: st ? isSup(st) : false, prac, pracPts, pLate, penPts, pts: Math.round(r.pts * 10) / 10, load: Math.round((r.pts + pracPts) * 10) / 10, score: Math.round((r.pts + pracPts - penPts) * 10) / 10, failed: r.issList.length > 0, t };
+  }).filter(r => r.shiftsN || r.issList.length || Object.keys(r.att).length || r.otN || staffOf(f).some(s => s.id === r.id)).sort((a, b) => b.load - a.load || b.shiftsN - a.shiftsN || a.name.localeCompare(b.name));
+}
+function supStats(D) {
+  const rows = {}, SN = SUPN(), row = n => rows[n] = rows[n] || { name: n, rostered: SN.has(n), led: { LC: 0, FIC: 0 }, replaced: 0, second: 0, takeover: 0, handover: 0, events: 0, delays: 0, issues: 0, audits: 0, ot: 0, att: 0, changes: 0, ownAtt: {} };
+  D.alloc.forEach(a => { if (a.sup) row(a.sup).led[a.func] = (row(a.sup).led[a.func] || 0) + 1; });
+  D.lead.forEach(l => { FL.forEach(f => { if (l[f]) row(l[f]).replaced++; if (l[f + '2']) row(l[f + '2']).second++; }); });
+  D.shiftlog.forEach(L => { if (L.takeover && L.takeover.by) row(L.takeover.by).takeover++; if (L.handover && L.handover.done && L.handover.by) row(L.handover.by).handover++; (L.events || []).forEach(e => e.by && row(e.by).events++); });
+  D.delay.forEach(d => ['lc', 'fic'].forEach(p => d[p] && d[p].by && row(d[p].by).delays++));
+  D.issue.forEach(i => i.by && row(i.by).issues++);
+  D.audit.forEach(a => a.sup && row(a.sup).audits++);
+  D.ot.forEach(o => o.sup && row(o.sup).ot++);
+  D.att.forEach(a => a.by && row(a.by).att++);
+  D.changelog.forEach(c => { const u = c.user || ''; if (u && rows[u]) rows[u].changes++; });
+  const N = NAMES(); D.att.forEach(a => { const n = N[a.staffId] || a.name; if (rows[n]) rows[n].ownAtt[a.status] = (rows[n].ownAtt[a.status] || 0) + 1; });
+  return Object.values(rows).filter(r => r.name && r.name !== '-').sort((a, b) => (b.led.LC + b.led.FIC + b.replaced) - (a.led.LC + a.led.FIC + a.replaced) || a.name.localeCompare(b.name));
+}
+function delegations(D) {
+  const SN = SUPN(), N = NAMES(), out = [];
+  D.alloc.forEach(a => { Object.entries(a.duty || {}).forEach(([id, d]) => { if (d === 'Supervisor' && !SN.has(N[id])) out.push({ date: a.date, shift: a.shift, func: a.func, name: N[id] || id, what: 'Delegated as supervisor (duty)', why: '', by: '' }); }); if (a.sup && !SN.has(a.sup)) out.push({ date: a.date, shift: a.shift, func: a.func, name: a.sup, what: 'Acting shift supervisor', why: '', by: '' }); });
+  D.lead.forEach(l => { [['LC', 'LC supervisor replaced by'], ['FIC', 'FIC supervisor replaced by'], ['DM', 'TRC duty manager replaced by']].forEach(([k, t]) => { if (l[k]) out.push({ date: l.date, shift: l.shift, func: k, name: l[k], what: t, why: l.why || '', by: l.by || '' }); });
+    FL.forEach(f => { if (l[f + '2']) out.push({ date: l.date, shift: l.shift, func: f, name: l[f + '2'], what: `2nd ${f} supervisor${l[f + '2r'] ? ' · ' + l[f + '2r'] : ''}`, why: l.why || '', by: l.by || '' }); }); });
+  return out.sort((a, b) => (b.date + b.shift).localeCompare(a.date + a.shift));
+}
+const otH = m => (Math.round(m / 6) / 10).toFixed(1);
+const attTxt = o => Object.entries(o).map(([k, n]) => `${k} ${n}`).join(' · ');
+let kpiTab = 'ov', supQ = '';
+function vKpi() {
+  if (!isAdmin()) return '<div class="empty">Admins only.</div>';
+  loadRange();
+  const K = kpiSet(), ms = periodMonths(), D = RD.key === ms.join(',') ? RD.data : null, due = trnDue(60), exp = due.filter(x => x.n < 0), soon = due.filter(x => x.n >= 0);
+  const per = `<div class="row" style="gap:6px;flex-wrap:wrap;align-items:center"><div class="tabs" style="margin:0">${[['M', 'Month'], ['Q', 'Quarter'], ['H', 'Half year'], ['Y', '12 months'], ['C', 'Custom']].map(([k, t]) => `<button class="sm" data-act="kpiPer" data-k="${k}" aria-pressed="${kpiP.type === k}">${t}</button>`).join('')}</div>${kpiP.type === 'C' ? `<input type="month" id="kpiFrom" value="${esc(kpiP.from || month())}" style="max-width:170px;min-height:36px"> to <input type="month" id="kpiTo" value="${esc(kpiP.to || month())}" style="max-width:170px;min-height:36px">` : ''}<span class="mut sm">${esc(perLabel(ms))} · based on the date at the top</span></div>`;
+  const tabs = `<div class="tabs" style="margin:12px 0">${[['ov', 'Overview'], ['staff', 'Staff'], ['sups', 'Supervisors'], ['iss', 'Issues & actions'], ['deleg', 'Delegations & changes'], ['att', 'Attendance & OT'], ['prac', 'Practice loadsheets'], ...(P2() ? [['sent', 'Staff entries']] : []), ...(efOn() || (S.efSet && S.efSet.airlines) ? [['ef', 'E-filing pilot']] : []), ['due', `Licence reminders (${due.length})`], ['w', 'Airline weights']].map(([k, t]) => `<button class="sm" data-act="kpiTab" data-k="${k}" aria-pressed="${kpiTab === k}">${esc(t)}</button>`).join('')}</div>`;
+  const head = `<div class="card"><h2>Admin analytics <small>admins only</small><span class="r"><button class="ghost sm" data-act="kpiR">Refresh</button> <button class="p sm" data-act="kpiX">Download Excel</button></span></h2>${per}<p class="mut sm" style="margin:8px 0 0">Built from every saved allocation (LC and FIC), shift record, delay, flight issue, audit, overtime, attendance, shift-lead change and the change log in the period. Cancelled and not-handled flights are skipped.</p></div>`;
+  let body = '';
+  const wait = '<div class="empty">Reading the records for this period…</div>';
+  const fnT = `<div class="tabs" style="margin:0 0 10px">${FL.map(f => `<button class="sm" data-act="kpiFn" data-k="${f}" aria-pressed="${kpiFn === f}">${esc(FUNCS[f].name)}</button>`).join('')}</div>`;
+  if (kpiTab === 'ov') {
+    if (!D) body = wait; else { const lc = staffStats(D, 'LC'), fa = D.alloc, shifts = new Set(fa.map(a => a.date + a.shift + a.func)).size, flN = lc.reduce((s, r) => s + r.flights, 0), otm = D.ot.reduce((s, o) => s + (+o.mins || 0), 0), byT = t => D.issue.filter(i => i.type === t).length, A = s => D.att.filter(a => a.status === s).length;
+      const tile = (n, t, c = '') => `<div class="kpi ${c}"><b>${n}</b><span>${esc(t)}</span></div>`;
+      body = `<section class="kpis tk2" style="margin:0 0 14px">${tile(shifts, 'Shift allocations saved')}${tile(flN, 'LC flight assignments')}${tile(lc.reduce((s, r) => s + r.shadow, 0), 'Shadow assignments')}${tile(D.shiftlog.filter(l => l.handover && l.handover.done).length + ' / ' + D.shiftlog.length, 'Shifts handed over / recorded')}
+        ${tile(D.issue.length, 'Flight issues', D.issue.length ? 'warn' : 'good')}${tile(byT('sgsDelay'), 'LS delays, SGS related', byT('sgsDelay') ? 'warn' : 'good')}${tile(byT('complaint'), 'Airline complaints', byT('complaint') ? 'warn' : 'good')}${tile(D.delay.length, 'Delays logged')}
+        ${tile(otH(otm), 'Overtime hours (' + D.ot.length + ' entries)')}${tile(A('NO SHOW') + A('SICK LEAVE') + A('SICK ON DUTY'), 'No show + sick', (A('NO SHOW') + A('SICK LEAVE')) ? 'warn' : '')}${tile(A('EXCUSE IN') + A('EXCUSE OUT'), 'Excuses')}${tile(A('VAC'), '1-day vacations')}
+        ${tile(D.audit.length, 'LC shift audits')}${tile(D.lead.length, 'Supervisor / DM changes')}${tile(delegations(D).filter(x => /Delegated|Acting/.test(x.what)).length, 'Staff delegated as supervisor')}${tile(exp.length, 'Licences / DG expired', exp.length ? 'warn' : 'good')}</section>
+        <div class="grid g2" style="margin-top:0"><div class="card"><h2>Most issues <small>staff</small></h2>${(() => { const L = [...lc, ...staffStats(D, 'FIC')].filter(r => r.issList.length).sort((a, b) => b.issList.length - a.issList.length).slice(0, 8); return L.length ? L.map(r => `<div class="al"><span class="dot"></span><div><b>${esc(r.name)}</b> · ${r.issList.length} issue(s): ${esc(Object.entries(r.iss).filter(x => x[1]).map(([k, n]) => ISS[k].split(',')[0] + ' ' + n).join(', '))}</div></div>`).join('') : '<p class="mut">No issues recorded in this period.</p>'; })()}</div>
+        <div class="card"><h2>Highest workload <small>LC</small></h2>${lc.slice(0, 8).map(r => `<div class="al"><span class="dot g"></span><div><b>${esc(r.name)}</b> · ${r.flights} flights · workload ${r.load}${r.shadow ? ' · ' + r.shadow + ' shadow' : ''}</div></div>`).join('') || '<p class="mut">No allocations in this period.</p>'}</div></div>`; }
+  } else if (kpiTab === 'staff') {
+    if (!D) body = wait; else { const R = staffStats(D, kpiFn), lc = kpiFn === 'LC';
+      body = fnT + `<div class="card"><div class="scroll" style="max-height:66vh"><table class="stack"><thead><tr><th>Staff</th><th title="Shifts with an allocation, duty or position">Shifts</th>${lc ? '<th>Flights</th><th>Shadow</th><th title="Sum of airline weights">Flight pts</th><th>Practice lic.</th><th>Workload</th>' : ''}<th>${lc ? 'Duties' : 'Locations'}</th><th title="Shifts as supervisor / delegated as supervisor">As sup</th><th>Issues</th>${lc ? '<th>Late practice</th><th>Audits</th>' : ''}<th>Attendance</th><th>OT h</th>${lc ? '<th>KPI score</th><th>Top airlines</th>' : ''}</tr></thead><tbody>
+      ${R.map(r => `<tr><td>${r.failed ? '<span class="tag bad">⚑</span> ' : ''}${esc(r.name)}${r.sup ? ' <span class="tag">SUP</span>' : ''}<div class="mut sm">${esc(r.id)}</div></td><td>${r.shiftsN}</td>${lc ? `<td><b>${r.flights}</b></td><td>${r.shadow || '<span class="mut">–</span>'}</td><td>${r.pts}</td><td class="sm">${r.prac.length ? esc(r.prac.join(' ')) + ` <span class="mut">+${r.pracPts}</span>` : '<span class="mut">–</span>'}</td><td><b>${r.load}</b></td>` : ''}<td class="sm">${esc(Object.entries(r.duty).filter(([d]) => d !== 'Supervisor').sort((a, b) => b[1] - a[1]).map(([d, n]) => d + ' ' + n).join(' · ')) || '<span class="mut">–</span>'}</td><td>${r.supShifts || r.deleg ? `${r.supShifts}${r.deleg ? ` <span class="tag am" title="Not a rostered supervisor">delegated ${r.deleg}</span>` : ''}` : '<span class="mut">–</span>'}</td><td>${r.issList.length ? `<button class="tag bad" style="border:0;cursor:pointer" data-act="kpiWho" data-id="${esc(r.id)}">${r.iss.sgsDelay} / ${r.iss.complaint} / ${r.iss.fail} · −${r.penPts - r.pLate * (+K.pen.pracLate || 0)}</button>` : '<span class="tag ok">None</span>'}</td>${lc ? `<td>${r.pLate ? `<span class="tag am">${r.pLate}</span>` : '<span class="mut">–</span>'}</td><td>${r.audits || '<span class="mut">–</span>'}</td>` : ''}<td class="sm">${esc(attTxt(r.att)) || '<span class="mut">–</span>'}</td><td>${r.otMin ? otH(r.otMin) : '<span class="mut">–</span>'}</td>${lc ? `<td><b>${r.score}</b></td><td class="sm">${esc(Object.entries(r.byAl).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([a, n]) => a + ' ' + n).join(' · '))}</td>` : ''}</tr>`).join('')}</tbody></table></div>
+      <p class="mut sm">${lc ? `Workload = flight points (airline weight × flights) + ${esc(K.pracPts)} points a month per valid practice licence (a third for quarterly). KPI score = workload − ${esc(K.pen.sgsDelay)} per SGS LS delay, − ${esc(K.pen.complaint)} per airline complaint, − ${esc(K.pen.fail)} per other failure, − ${esc(K.pen.pracLate)} per late or missing practice loadsheet. Shadow flights earn no points.` : 'Locations are the FIC positions set on My shift for each shift.'} Issues: SGS LS delay / complaint / other.</p></div>`; }
+  } else if (kpiTab === 'sups') {
+    if (!D) body = wait; else { const R = supStats(D);
+      body = `<div class="card"><h2>Supervisor activity <small>who led shifts and what they entered</small></h2><div class="scroll" style="max-height:66vh"><table class="stack"><thead><tr><th>Supervisor</th><th>Led LC</th><th>Led FIC</th><th title="Named as replacement supervisor / DM">Replacement</th><th>2nd sup</th><th>Took over</th><th>Handed over</th><th>Events</th><th>Delays</th><th>Issues reported</th><th>Audits</th><th>OT entries</th><th>Attendance entries</th><th>Changes made</th><th>Own attendance</th></tr></thead><tbody>
+      ${R.map(r => `<tr><td>${esc(r.name)}${r.rostered ? '' : ' <span class="tag am" title="Not a rostered supervisor">delegated / other</span>'}</td><td>${r.led.LC || '–'}</td><td>${r.led.FIC || '–'}</td><td>${r.replaced || '–'}</td><td>${r.second || '–'}</td><td>${r.takeover || '–'}</td><td>${r.handover || '–'}</td><td>${r.events || '–'}</td><td>${r.delays || '–'}</td><td>${r.issues || '–'}</td><td>${r.audits || '–'}</td><td>${r.ot || '–'}</td><td>${r.att || '–'}</td><td>${r.changes || '–'}</td><td class="sm">${esc(attTxt(r.ownAtt)) || '–'}</td></tr>`).join('') || '<tr><td colspan="15" class="mut">No supervisor records in this period.</td></tr>'}</tbody></table></div>
+      <p class="mut sm">Counts come from the name each entry was saved under. "Changes made" counts entries in the change log (admin and supervisor accounts).</p></div>`; }
+  } else if (kpiTab === 'iss') {
+    if (!D) body = wait; else { const L = D.issue.slice().sort((a, b) => (b.date + b.shift).localeCompare(a.date + a.shift)), N = NAMES();
+      body = `<div class="card"><h2>Flight issues and supervisor actions <small>${L.length}</small></h2>${L.length ? `<div class="scroll" style="max-height:66vh"><table class="stack"><thead><tr><th>Date</th><th>Flight</th><th>Staff</th><th>Type</th><th>What happened</th><th>Supervisor action</th><th>By</th></tr></thead><tbody>${L.map(i => `<tr><td>${esc(fmtD(i.date))} ${esc(i.shift)}</td><td><b>${esc(i.flt)}</b></td><td>${esc(i.staff.map(id => N[id] || id).join(', '))}</td><td><span class="tag bad">${esc(ISS[i.type] || i.type)}</span>${i.mins ? ` <span class="mut sm">${esc(i.mins)} min</span>` : ''}</td><td class="sm">${esc(i.comment)}</td><td class="sm">${esc(i.action)}</td><td class="sm">${esc(i.by)}<div class="mut">${esc(i.at)}</div></td></tr>`).join('')}</tbody></table></div>` : '<p class="mut">No flight issues in this period.</p>'}</div>
+      <div class="card" style="margin-top:16px"><h2>LC shift audits <small>${D.audit.length}</small></h2>${D.audit.length ? `<div class="scroll" style="max-height:40vh"><table class="stack"><thead><tr><th>Date</th><th>Staff</th><th>Flight</th><th>Findings</th><th>Action</th><th>By</th></tr></thead><tbody>${D.audit.slice().sort((a, b) => (b.date || '').localeCompare(a.date || '')).map(a => { const bad = Object.entries(a.items || {}).filter(([, v]) => v && (v.r === 'Finding' || v.n)).map(([k, v]) => k + (v.n ? ': ' + v.n : '')); return `<tr><td>${esc(fmtD(a.date))} ${esc(a.shift || '')}</td><td>${esc(a.name)}</td><td>${esc(a.flight)}</td><td class="sm">${esc(bad.join(' · ')) || '<span class="mut">none noted</span>'}</td><td class="sm">${esc(a.action || '')}</td><td class="sm">${esc(a.sup)}</td></tr>`; }).join('')}</tbody></table></div>` : '<p class="mut">No audits in this period.</p>'}</div>`; }
+  } else if (kpiTab === 'deleg') {
+    if (!D) body = wait; else { const L = delegations(D);
+      body = `<div class="card"><h2>Delegations, replacements and second supervisors <small>${L.length}</small></h2>${L.length ? `<div class="scroll" style="max-height:66vh"><table class="stack"><thead><tr><th>Date</th><th>Function</th><th>What</th><th>Name</th><th>Reason</th><th>Changed by</th></tr></thead><tbody>${L.map(x => `<tr><td>${esc(fmtD(x.date))} ${esc(x.shift)}</td><td>${esc(x.func)}</td><td>${esc(x.what)}</td><td><b>${esc(x.name)}</b></td><td>${esc(x.why) || '<span class="mut">–</span>'}</td><td class="sm">${esc(x.by) || '<span class="mut">–</span>'}</td></tr>`).join('')}</tbody></table></div>` : '<p class="mut">None in this period.</p>'}</div>
+      <div class="card" style="margin-top:16px"><h2>Flight transfers and line moves <small>from allocations</small></h2>${(() => { const N = NAMES(), M = D.alloc.flatMap(a => (a.moves || []).map(m => ({ ...m, date: a.date, shift: a.shift }))).sort((a, b) => (b.date + b.shift).localeCompare(a.date + a.shift)); return M.length ? `<div class="scroll" style="max-height:40vh"><table class="stack"><thead><tr><th>Date</th><th>Type</th><th>Flight</th><th>From</th><th>To</th><th>Reason</th><th>By</th></tr></thead><tbody>${M.map(m => `<tr><td>${esc(fmtD(m.date))} ${esc(m.shift)}</td><td>${esc(m.type)}</td><td>${esc(m.flt || (m.after ? 'from ' + m.after : 'all'))}</td><td>${esc(N[m.from] || m.from || '')}</td><td>${esc(N[m.to] || m.to || '')}</td><td class="sm">${esc(m.why || '')}</td><td class="sm">${esc(m.by || '')}</td></tr>`).join('')}</tbody></table></div>` : '<p class="mut">No transfers in this period.</p>'; })()}</div>`; }
+  } else if (kpiTab === 'att') {
+    if (!D) body = wait; else { const L = D.att.slice().sort((a, b) => (b.date || '').localeCompare(a.date || '')), O = D.ot.slice().sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+      body = `<div class="card"><h2>Attendance <small>${L.length}</small></h2>${L.length ? `<div class="scroll" style="max-height:50vh"><table class="stack"><thead><tr><th>Date</th><th>Function</th><th>Staff</th><th>Status</th><th>Justification / remarks</th><th>By</th></tr></thead><tbody>${L.map(a => `<tr><td>${esc(fmtD(a.date))} ${esc(a.shift || '')}</td><td>${esc(a.func)}</td><td>${esc(a.name)}</td><td><span class="tag ${UNAV.has(a.status) ? 'bad' : 'am'}">${esc(a.status)}</span>${a.noBan ? ' <span class="tag ok" title="Administration confirmed no vacation ban">no ban ✓</span>' : ''}${a.override ? ' <span class="tag bad">2nd excuse</span>' : ''}</td><td class="sm">${esc(a.remarks || '')}</td><td class="sm">${esc(a.by || '')}</td></tr>`).join('')}</tbody></table></div>` : '<p class="mut">No attendance records.</p>'}</div>
+      <div class="card" style="margin-top:16px"><h2>Overtime <small>${otH(O.reduce((s, o) => s + (+o.mins || 0), 0))} h in ${O.length} entries</small></h2>${O.length ? `<div class="scroll" style="max-height:40vh"><table class="stack"><thead><tr><th>Date</th><th>Function</th><th>Staff</th><th>Hours</th><th>Reason</th><th>Flight</th><th>Status</th><th>By</th></tr></thead><tbody>${O.map(o => `<tr><td>${esc(fmtD(o.date))} ${esc(o.shift || '')}</td><td>${esc(o.func)}</td><td>${esc(o.name)}</td><td>${otH(+o.mins || 0)}</td><td class="sm">${esc(o.reason || '')}</td><td>${esc(o.flight || '')}</td><td>${esc(o.status || '')}</td><td class="sm">${esc(o.sup || '')}</td></tr>`).join('')}</tbody></table></div>` : '<p class="mut">No overtime.</p>'}</div>`; }
+  } else if (kpiTab === 'sent') { body = D ? staffKpi(D) : wait;
+  } else if (kpiTab === 'ef') { body = D ? efKpi(D) : wait;
+  } else body = kpiOldBody(K, due, exp, soon);
+  return head + tabs + body;
+}
+async function kpiExport() {
+  const ms = periodMonths(), D = RD.key === ms.join(',') ? RD.data : null; if (!D) return toast('Still reading the records');
+  const X = await loadXLSX(), wb = X.utils.book_new(), N = NAMES(), add = (n, rows) => X.utils.book_append_sheet(wb, niceSheet(X, rows), n);
+  FL.forEach(f => { const R = staffStats(D, f); add(`${f} staff`, [['Staff', 'PRN', 'Supervisor', 'Shifts', 'Flights', 'Shadow', 'Flight points', 'Practice licences', 'Practice points', 'Workload', f === 'LC' ? 'Duties' : 'Locations', 'Shifts as supervisor', 'Delegated as supervisor', 'LS delay SGS', 'Airline complaints', 'Other failures', 'Late/missing practice LS', 'Audits', 'Attendance', 'OT hours', 'Penalty', 'KPI score', 'Flights by airline'], ...R.map(r => [r.name, r.id, r.sup ? 'Yes' : '', r.shiftsN, r.flights, r.shadow, r.pts, r.prac.join(' '), r.pracPts, r.load, Object.entries(r.duty).map(([d, n]) => d + ' ' + n).join(', '), r.supShifts, r.deleg, r.iss.sgsDelay, r.iss.complaint, r.iss.fail, r.pLate, r.audits, attTxt(r.att), +otH(r.otMin), r.penPts, f === 'LC' ? r.score : '', Object.entries(r.byAl).sort((a, b) => b[1] - a[1]).map(([a, n]) => a + ' ' + n).join(', ')])]); });
+  add('Supervisors', [['Supervisor', 'Rostered supervisor', 'Led LC shifts', 'Led FIC shifts', 'Replacement', '2nd supervisor', 'Took over', 'Handed over', 'Events', 'Delays', 'Issues reported', 'Audits', 'OT entries', 'Attendance entries', 'Changes made', 'Own attendance'], ...supStats(D).map(r => [r.name, r.rostered ? 'Yes' : 'No', r.led.LC, r.led.FIC, r.replaced, r.second, r.takeover, r.handover, r.events, r.delays, r.issues, r.audits, r.ot, r.att, r.changes, attTxt(r.ownAtt)])]);
+  add('Flight issues', [['Date', 'Shift', 'Flight', 'Staff', 'Type', 'Delay min', 'What happened', 'Supervisor action', 'Entered by', 'At'], ...D.issue.slice().sort((a, b) => (a.date + a.shift).localeCompare(b.date + b.shift)).map(i => [i.date, i.shift, i.flt, i.staff.map(id => N[id] || id).join(', '), ISS[i.type] || i.type, i.mins || '', i.comment, i.action, i.by, i.at])]);
+  add('Delegations', [['Date', 'Shift', 'Function', 'What', 'Name', 'Reason', 'Changed by'], ...delegations(D).map(x => [x.date, x.shift, x.func, x.what, x.name, x.why, x.by])]);
+  add('Transfers', [['Date', 'Shift', 'Type', 'Flight', 'From', 'To', 'Reason', 'By', 'At'], ...D.alloc.flatMap(a => (a.moves || []).map(m => [a.date, a.shift, m.type, m.flt || (m.after ? 'from ' + m.after : 'all'), N[m.from] || m.from || '', N[m.to] || m.to || '', m.why || '', m.by || '', m.at || '']))]);
+  add('Attendance', [['Date', 'Shift', 'Function', 'Staff', 'PRN', 'Status', 'Remarks / justification', 'No vacation ban confirmed', 'By'], ...D.att.map(a => [a.date, a.shift || '', a.func, a.name, a.staffId, a.status, a.remarks || '', a.noBan ? 'Yes' : '', a.by || ''])]);
+  add('Overtime', [['Date', 'Shift', 'Function', 'Staff', 'PRN', 'From', 'To', 'Hours', 'Reason', 'Flight', 'Status', 'By'], ...D.ot.map(o => [o.date, o.shift || '', o.func, o.name, o.staffId, o.from, o.to, +otH(+o.mins || 0), o.reason, o.flight, o.status, o.sup])]);
+  add('Practice loadsheets', [['Staff', 'PRN', 'Airline', 'Frequency', 'Period', 'Due', 'Delivered', 'Status', 'Days late', 'Note'], ...ms.flatMap(m => pracItems(m).filter(x => x.counts)).map(x => [x.name, x.id, x.al, PF[x.f], x.P.label, x.P.due, (x.doc || {}).delivered || '', PST[x.status][1], x.late || '', (x.doc || {}).note || ''])]);
+  if (S.efSet) add('E-filing', [['Date', 'Shift', 'Function', 'Flight', 'Document', 'Received UTC', 'Minutes after due', 'Source', 'Filed by', 'Filed at', 'Status', 'Reviewed by', 'Reviewed at', 'Note'], ...(D.efile || []).slice().sort((a, b) => String(a.ts).localeCompare(String(b.ts))).map(r => [r.date, r.shift, r.func, r.flt, r.type, r.rx, Math.max(0, efLateBy(r, r.std)), r.source, r.byName, r.at, r.status, r.revBy || '', r.revAt || '', r.note || ''])]);
+  add('Licence reminders', [['Staff', 'PRN', 'Item', 'Expiry', 'Days'], ...trnDue(60).map(i => [i.name, i.id, i.item, i.v, i.n])]);
+  await save(`SGS_LC_FIC_Admin_Analytics_${ms[0]}${ms.length > 1 ? '_to_' + ms[ms.length - 1] : ''}.xlsx`, X.write(wb, { type: 'array', bookType: 'xlsx' }));
+}
+
+function kpiOldBody(K, due, exp, soon) {
+  let body = '';
+  if (kpiTab === 'prac') {
+    const L = pracItems(), c = s => L.filter(x => x.status === s).length;
+    body = `<section class="kpis tk2" style="margin:0 0 14px"><div class="kpi"><b>${L.length}</b><span>Practice loadsheets in ${esc(month())}</span></div><div class="kpi good"><b>${c('ok')}</b><span>Delivered on time</span></div><div class="kpi ${c('late') ? 'warn' : ''}"><b>${c('late')}</b><span>Delivered late</span></div><div class="kpi ${c('missing') ? 'warn' : ''}"><b>${c('missing')}</b><span>Not delivered after due date</span></div></section>
+    <div class="card"><h2>Practice loadsheets <small>enter the date each one was delivered</small></h2>${L.length ? `<div class="scroll" style="max-height:62vh"><table class="stack"><thead><tr><th>Staff</th><th>Airline</th><th>Period</th><th>Due</th><th>Delivered on</th><th>Status</th><th>Note</th></tr></thead><tbody>${L.map(x => { const key = `${x.P.key}-${x.id}-${x.al}`; return `<tr><td>${esc(x.name)} <span class="mut sm">${esc(x.id)}</span></td><td><b>${esc(x.al)}</b> <span class="mut sm">${esc(PF[x.f])}</span></td><td>${esc(x.P.label)}</td><td>${esc(fmtD(x.P.due))}</td><td><input type="date" id="pd-${esc(key)}" data-act="pracD" data-k="${esc(key)}" data-f="delivered" value="${esc((x.doc || {}).delivered || '')}" style="min-height:36px;max-width:160px"></td><td><span class="tag ${PST[x.status][0]}">${esc(PST[x.status][1])}${x.status === 'late' ? ' ' + x.late + ' d' : ''}</span>${x.counts ? '' : ' <span class="mut sm" title="Quarterly: the penalty counts in the quarter-end month">counts in ' + esc(fmtD(x.P.due).slice(2)) + '</span>'}</td><td><input id="pn-${esc(key)}" data-act="pracD" data-k="${esc(key)}" data-f="note" value="${esc((x.doc || {}).note || '')}" placeholder="optional" style="min-height:36px"></td></tr>`; }).join('')}</tbody></table></div>` : '<p class="mut">No practice loadsheets due. Choose Monthly or Quarterly per airline in Airline weights.</p>'}
+    <p class="mut sm">Listed for every LC agent holding a valid licence on an airline set to Monthly or Quarterly practice. Delivered after the due date = late; nothing by the due date = not delivered. Each late or missing one costs ${esc(K.pen.pracLate)} KPI points.</p></div>`;
+  } else if (kpiTab === 'due') {
+    const tbl = (L, t) => `<div class="card"><h2>${esc(t)}</h2>${L.length ? `<div class="scroll" style="max-height:50vh"><table class="stack"><thead><tr><th>Staff</th><th>Item</th><th>Expiry</th><th></th></tr></thead><tbody>${L.map(i => `<tr><td>${esc(i.name)} <span class="mut sm">${esc(i.id)}</span>${i.onRos ? '' : ' <span class="tag">not on roster</span>'}</td><td>${esc(i.item)}</td><td>${esc(fmtD(i.v))}</td><td><span class="tag ${i.n < 0 ? 'bad' : i.n <= 30 ? 'am' : ''}">${i.n < 0 ? 'Expired ' + (-i.n) + ' d ago' : 'in ' + i.n + ' days'}</span></td></tr>`).join('')}</tbody></table></div>` : '<p class="mut">None.</p>'}</div>`;
+    body = S.trn ? `<div class="grid g2" style="margin-top:0">${tbl(exp, 'Expired')}${tbl(soon, 'Due within 60 days')}</div><p class="mut sm">From the LC training record (updated ${esc(S.trn.at || '')}). Upload a new training log in LC training after renewals.</p>` : '<div class="empty">No LC training record loaded. Upload it in LC training.</div>';
+  } else {
+    const air = [...new Set([...((S.trn || {}).cols || []), ...((S.trn || {}).famCols || []), ...Object.keys(K.w), ...((S.dfs && S.dfs.flights) || []).map(f => f.al)].filter(Boolean))].sort();
+    body = `<form class="card" id="kpiF"><h2>Airline weights <small>points per flight</small></h2><p class="mut sm" style="margin:0 0 10px">Suggested scale: 1 = only MVT and LDM · 2 = system loadsheet · 3 = manual loadsheet or many airline requirements. Airlines not set count as 1. Set "Practice loadsheet" to Monthly or Quarterly where a licence needs regular practice loadsheets.</p>
+     <div class="scroll" style="max-height:52vh"><table class="stack"><thead><tr><th>Airline</th><th>Weight</th><th>Practice loadsheet</th><th>Licence type (training record)</th></tr></thead><tbody>${air.map(a => `<tr><td><b>${esc(a)}</b></td><td><input id="kw-${esc(a)}" data-al="${esc(a)}" class="kw" type="number" step="0.5" min="0" value="${esc(K.w[a] || '')}" placeholder="1" style="max-width:90px;min-height:36px"></td><td><select class="kp" data-al="${esc(a)}" aria-label="${esc(a)} practice loadsheet frequency" style="min-height:36px;max-width:140px">${Object.entries(PF).map(([v, t]) => `<option value="${v}" ${pfOf(K, a) === v ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></td><td class="sm mut">${esc(((S.trn || {}).types || {})[a] || '')}</td></tr>`).join('')}</tbody></table></div>
+     <h2 style="margin-top:14px">Points</h2><div class="fg"><div class="f"><label for="kpP">Per practice licence, per month (quarterly = a third)</label><input id="kpP" type="number" step="0.5" value="${esc(K.pracPts)}"></div>${Object.entries(ISS).map(([k, t]) => `<div class="f"><label for="kpn-${k}">Penalty: ${esc(t)}</label><input id="kpn-${k}" type="number" step="0.5" value="${esc(K.pen[k])}"></div>`).join('')}<div class="f"><label for="kpn-pracLate">Penalty: practice loadsheet late or not delivered</label><input id="kpn-pracLate" type="number" step="0.5" value="${esc(K.pen.pracLate)}"></div></div>
+     <button class="p">Save weights</button></form>`;
+  }
+  return body;
+}
+function kpiWhoDlg(id) {
+  const L = ((RD.data || {}).issue || S.monthIss || []).filter(i => i.staff.includes(id));
+  openDlg(`<h3 style="margin:0">${esc(sn(id))} · flight issues ${esc(perLabel(periodMonths()))}</h3>${L.map(i => `<div class="al" style="margin:8px 0"><span class="dot"></span><div class="sm"><b>${esc(fmtD(i.date))} ${esc(i.shift)} · ${esc(i.flt)}</b> · <span class="tag bad">${esc(ISS[i.type] || i.type)}</span><div>${esc(i.comment)}</div><div><b>Action:</b> ${esc(i.action)}</div><div class="mut">✎ ${esc(i.by)} · ${esc(i.at)}</div></div></div>`).join('')}<div class="row" style="justify-content:flex-end"><button type="button" class="ghost" id="dCancel">Close</button></div>`, async () => {});
+}
+
+/* ---------- rendering ---------- */
+let view = 'shift', rT;
+const render = () => { cancelAnimationFrame(rT); rT = requestAnimationFrame(draw); };
+const VIEWS = { shift: () => vShift(), flights: () => vFlights(), roster: () => vRoster(), training: () => vTraining(), audit: () => vAudit(), exports: () => vExports(), setup: () => vSetup(), log: () => vLog(), kpi: () => vKpi() };
+const ALIAS = { today: 'shift', allocation: 'flights', people: 'shift', fic: 'flights' };
+let focusId = null;
+function draw() {
+  const a = document.activeElement; if (a && a.id && $('#main').contains(a) && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) return; // never rebuild under a focused field
+  document.querySelectorAll('#cShift button').forEach(b => b.setAttribute('aria-pressed', b.dataset.s === S.shift));
+  $('#cFunc').value = S.func; $('#cDate').value = S.date; $('#navT').hidden = S.func !== 'LC'; if (view === 'training' && S.func !== 'LC') view = 'shift';
+  document.querySelectorAll('#nav a').forEach(x => x.setAttribute('aria-current', x.getAttribute('href') === '#' + view || (view === 'audit' && x.getAttribute('href') === '#shift') ? 'page' : 'false'));
+  const nl = $('#navL'); if (nl) nl.hidden = !isAdmin(); const nk = $('#navK'); if (nk) nk.hidden = !isAdmin(); const ub = $('#uBox'); if (ub) ub.innerHTML = SESSION ? `<span>${esc(SESSION.name)}${isAdmin() ? ' · admin' : ''}</span>${isAdmin() ? '' : '<button class="sm ghost" data-act="stMyPw">Password</button> '}<button class="sm ghost" data-act="signOut">Sign out</button>` : '';
+  $('#nav').hidden = !SESSION;
+  let html = '';
+  if (S.mode === 'local') html += `<div class="banner">Not connected to the shared database in this view, so entries are saved on this device only. Open the page from claude.ai while signed in to share data with other supervisors.</div>`;
+  if (S.mode === 'connecting') html += `<div class="banner">Connecting to the shared database…</div>`;
+  if (!SESSION) ['#nav', '#cFunc', '#cShift'].forEach(q => { const e = $(q); if (e) e.style.display = ''; });
+  if (!SESSION) { $('#main').innerHTML = html + (S.mode === 'connecting' ? '' : vLogin()); return; }
+  if (SESSION.mustPw) { ['#nav', '#cFunc', '#cShift'].forEach(q => { const e = $(q); if (e) e.style.display = 'none'; }); $('#main').innerHTML = html + vMyPw(); return; }
+  if ((view === 'log' || view === 'kpi') && !isAdmin()) view = 'shift';
+  const stf = SESSION.role === 'staff'; ['#nav', '#cFunc', '#cShift'].forEach(q => { const e = $(q); if (e) e.style.display = stf ? 'none' : ''; }); if (stf) view = 'me'; else if (view === 'me') { const h = location.hash.slice(1); view = h && h !== 'me' && VIEWS[h] ? h : 'shift'; }
+  if (!VIEWS[view]) view = 'shift';
+  $('#main').innerHTML = html + VIEWS[view]();
+  if (focusId) { const el = document.getElementById(focusId); if (el) el.focus(); focusId = null; }
+}
+const noRoster = f => `<div class="empty">No ${esc(FUNCS[f].name)} roster loaded for ${esc(month())}. <a href="#roster">Upload the monthly roster</a>.</div>`;
+const SHN = { A: 'Morning', B: 'Afternoon', C: 'Night' };
+const dLabel = iso => { const [y, m, d] = iso.split('-').map(Number); return new Date(y, m - 1, d).toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short' }); };
+
+/* ---------- shift log (one record per shift per function; only handover + pending carry to the next shift) ---------- */
+const SH_ORDER = ['A', 'B', 'C'];
+const SHCODE = { A: 'A6', B: 'B16', C: 'C26' };
+function prevOf(date, sh) { const i = SH_ORDER.indexOf(sh); return i ? [date, SH_ORDER[i - 1]] : [addDays(date, -1), 'C']; }
+function nextOf(date, sh) { const i = SH_ORDER.indexOf(sh); return i < 2 ? [date, SH_ORDER[i + 1]] : [addDays(date, 1), 'A']; }
+const logKey = (date, sh, f) => `${date}-${sh}-${f}`;
+const logGet = (date, sh, f) => S.logs[logKey(date, sh, f)] || S.prevLogs[logKey(date, sh, f)] || null;
+const logOf = (sh = S.shift, f = S.func) => logGet(S.date, sh, f) || { date: S.date, month: month(), shift: sh, func: f, events: [], notes: '', pending: '', equip: null, equipChk: null, handover: null, takeover: null };
+async function saveLog(l) { const { _id, ...rest } = l; rest.month = rest.date.slice(0, 7); const k = logKey(rest.date, rest.shift, rest.func); S.logs[k] = rest; render(); try { await Store.set('shiftlog/' + k, rest); } catch (e) { toast('Not saved: ' + (e.message || e)); } }
+function equipOf(sh = S.shift, f = S.func) {
+  const l = logOf(sh, f); if (l.equip) return l.equip;
+  const me = logKey(S.date, sh, f), all = { ...S.prevLogs, ...S.logs };
+  const k = Object.keys(all).filter(x => x.endsWith('-' + f) && x < me && all[x].equip && all[x].equip.length).sort().pop();
+  const L = k ? all[k].equip.map(e => ({ item: e.item, status: e.status, remarks: e.remarks || '', carried: true })) : [];
+  (EQ_DEF[f] || []).forEach(it => { const sn = it.match(/S\/N (\S+)/)[1]; if (!L.some(e => e.item.includes(sn))) L.push({ item: it, status: 'OK', remarks: '', carried: true }); });
+  return L;
+}
+/* radios issued per function (Forun RugGear, list of 22DEC26) */
+const EQ_DEF = {
+  FIC: ['Radio FIC SUP · RugGear RG190 · S/N 190SA26D22D00136 · SIM 60001835380', 'Radio FIC · RugGear RG190 · S/N 190SA26D22D00115 · SIM 60001835383', 'Radio FIC · RugGear RG190 · S/N 190SA26D22D00121 · SIM 60001835379', 'Radio FIC · RugGear RG190 · S/N 190SA26D22D00126 · SIM 60001835374'],
+  LC: ['Radio LC SUP · RugGear RG360 · S/N 360SA26A20D00241 · SIM 60001835551', 'Radio LC staff · RugGear RG190 · S/N 190SA26D22D00176 · SIM 60001835381', 'Radio LC staff · RugGear RG190 · S/N 190SA26A16D00597 · SIM 60001837929', 'Radio LC staff · RugGear RG190 · S/N 190SA26A16D00960 · SIM 60001835399']
+};
+const me = () => (SESSION && SESSION.name) || localStorage.getItem('sgs-me') || '';
+const setMe = n => { try { if (n) localStorage.setItem('sgs-me', n); } catch (e) {} };
+const mobileOf = id => ((S.dir[id] || {}).mobile) || '';
+const telLink = id => { const m = mobileOf(id); return m ? ` <a class="tel" href="tel:${esc(m.replace(/[^+\d]/g, ''))}" title="Call ${esc(m)}">☎ ${esc(m)}</a>` : ''; };
+const emailOf = id => ((S.dir[id] || {}).email) || (/^1\d{7}$/.test(String(id)) ? String(id) + '@saudiags.com' : '');
+const supOf = (sh, f) => (leadOf(sh) || {})[f] || allocOf(sh, f).sup || (((onDuty(f, S.date, sh).find(d => isSup(d.st)) || {}).st) || {}).name || '';
+const dmOn = sh => { const o = (leadOf(sh) || {}).DM; if (o) return [{ st: { id: '', name: o }, code: '' }]; return staffOf('DM').length ? onDuty('DM', S.date, sh) : []; };
+function supList() {
+  const s = new Set(); FL.forEach(f => staffOf(f).filter(isSup).forEach(x => s.add(x.name))); staffOf('DM').forEach(x => s.add(x.name)); if (me()) s.add(me()); return [...s];
+}
+const stamp = (o) => o ? `${esc(o.by || '-')}${o.at ? ' · ' + esc(o.at) : ''}` : '';
+const byField = v => SESSION ? ({ k: 'by', type: 'hidden', val: me() }) : ({ k: 'by', label: 'Entered by (supervisor)', req: 1, val: v || me(), list: supList() });
+
+/* delays: one record per flight, LC part + FIC part, each with who entered it */
+const delaysFor = sh => S.delays.filter(d => !sh || !d.shift || d.shift === sh).sort((a, b) => SH_ORDER.indexOf(a.shift) - SH_ORDER.indexOf(b.shift) || String(a.flt).localeCompare(String(b.flt)));
+const partOf = f => f === 'LC' ? 'lc' : 'fic';
+function partTxt(d, p) {
+  const x = d[p]; if (!x) return '';
+  return p === 'lc' ? `${x.code || '-'} · ${x.time || '-'} · ${x.reason || ''}${x.given ? ' · given by ' + x.given : ''}${x.conf ? ' · confirmed by ' + x.conf : ''} · MVT ${x.mvt ? 'sent' : 'not sent'}`
+    : `FIDS ${x.code || '-'} · ${x.time || '-'} · ${x.text || ''} · ${x.chg ? 'chargeable on SGS' : 'not chargeable on SGS'}`;
+}
+function partCell(d, p) {
+  const x = d[p]; if (!x) return `<span class="tag am">${p === 'lc' ? 'LC' : 'FIC'} part missing</span>`;
+  const tick = p === 'lc' ? `<span class="tag ${x.mvt ? 'ok' : 'bad'}">MVT ${x.mvt ? '✓' : '✗'}</span>` : `<span class="tag ${x.chg ? 'bad' : 'ok'}">${x.chg ? 'Chargeable SGS' : 'Not SGS'}</span>`;
+  return `${esc(p === 'lc' ? `${x.code} · ${x.time} · ${x.reason}` : `FIDS ${x.code} · ${x.time} · ${x.text}`)} ${tick}${p === 'lc' && (x.given || x.conf) ? `<div class="sm">Given by ${esc(x.given || '-')} · confirmed by ${esc(x.conf || '-')}</div>` : ''}<div class="by">✎ ${stamp(x)}</div>`;
+}
+function delayDlg(id) {
+  const f = S.func, d = id ? S.delays.find(x => x._id === id) : null, mine = partOf(f), oth = partOf(f === 'LC' ? 'FIC' : 'LC'), p = (d && d[mine]) || {};
+  const flts = ((S.dfs && S.dfs.flights) || []).map(fName);
+  const fields = [];
+  if (!d) fields.push({ k: 'flt', label: 'Flight', req: 1, list: flts, ph: 'e.g. QR1189' });
+  if (f === 'LC') fields.push({ k: 'code', label: 'Delay code(s)', req: 1, val: p.code, ph: '93//89' }, { k: 'time', label: 'Delay time', req: 1, val: p.time, ph: '0035//0010' }, { k: 'reason', label: 'Reason', req: 1, val: p.reason, ph: 'LATE ARR // ATC' },
+    { k: 'given', label: 'Delay given by (airline)', req: 1, val: p.given, ph: 'e.g. QR station manager' }, { k: 'conf', label: 'Confirmed by (SGS)', req: 1, val: p.conf, list: dmOn(d ? d.shift : S.shift).map(x => 'TRC DM ' + x.st.name), ph: 'e.g. TRC DM Ahmed' }, { k: 'mvt', label: 'MVT sent with this delay', type: 'check', val: p.mvt });
+  else fields.push({ k: 'code', label: 'Final delay code in FIDS', req: 1, val: p.code }, { k: 'time', label: 'Delay time', req: 1, val: p.time }, { k: 'text', label: 'FIDS text', req: 1, type: 'textarea', val: p.text }, { k: 'chg', label: 'Chargeable on SGS', type: 'check', val: p.chg });
+  fields.push(byField(p.by));
+  const pre = d ? `<p class="sm" style="margin:0"><b>${esc(d.flt)}</b> · shift ${esc(d.shift)}</p><div class="al" style="margin:6px 0"><span class="dot ${d[oth] ? 'g' : ''}"></span><div class="sm"><b>${oth === 'lc' ? 'LC' : 'FIC'} part:</b> ${d[oth] ? esc(partTxt(d, oth)) + `<div class="mut">✎ ${stamp(d[oth])}</div>` : 'not entered yet'}</div></div>` : `<p class="mut sm" style="margin:0">Enter the ${f} part. If ${f === 'LC' ? 'FIC' : 'LC'} already logged this flight, your part is added to the same record.</p>`;
+  fDlg(`${d ? 'Delay' : 'Add delay'} · ${f} part`, fields, async v => {
+    setMe(v.by); const part = { ...v, at: nowStamp() }; delete part.flt;
+    let doc = d; if (!doc) { const fl = v.flt.toUpperCase().replace(/\s+/g, ''); doc = S.delays.find(x => x.flt === fl) || { date: S.date, month: month(), shift: S.shift, flt: fl }; }
+    const { _id, ...rest } = doc; const nid = _id || uid(); await Store.set('delay/' + nid, { ...rest, [mine]: part }); toast('Delay saved');
+  }, { pre, del: d && d[mine] ? async () => { const { _id, ...rest } = d; delete rest[mine]; if (rest[oth]) await Store.set('delay/' + _id, rest); else await Store.del('delay/' + _id); } : null });
+}
+
+/* generic dialog: fields [{k,label,req,val,type,list,opts,ph}] */
+function fDlg(title, fields, onSave, o = {}) {
+  const inp = x => {
+    const id = 'x-' + x.k, req = x.req ? 'required' : '', ph = x.ph ? `placeholder="${esc(x.ph)}"` : '';
+    if (x.type === 'textarea') return `<textarea id="${id}" ${req} ${ph}>${esc(x.val || '')}</textarea>`;
+    if (x.type === 'check') return `<label class="ck"><input type="checkbox" id="${id}" ${x.val ? 'checked' : ''}> ${esc(x.label)}</label>`;
+    if (x.type === 'select') return `<select id="${id}" ${req}>${x.opts.map(op => { const [v, t] = Array.isArray(op) ? op : [op, op]; return `<option value="${esc(v)}" ${String(v) === String(x.val || '') ? 'selected' : ''}>${esc(t)}</option>`; }).join('')}</select>`;
+    return `<input id="${id}" type="${x.type || 'text'}" ${req} ${ph} value="${esc(x.val || '')}" ${x.list ? `list="${id}-l"` : ''}>${x.list ? `<datalist id="${id}-l">${x.list.map(l => `<option value="${esc(l)}">`).join('')}</datalist>` : ''}`;
+  };
+  openDlg(`<h3 style="margin:0">${esc(title)}</h3>${o.pre || ''}<div class="fg1">${fields.map(x => x.type === 'hidden' ? `<input type="hidden" id="x-${x.k}" value="${esc(x.val || '')}">` : x.type === 'check' ? `<div class="f">${inp(x)}</div>` : `<div class="f"><label for="x-${x.k}">${esc(x.label)}</label>${inp(x)}</div>`).join('')}</div>
+   <div class="row" style="justify-content:flex-end">${o.del ? '<button type="button" class="ghost" id="dDel" style="margin-inline-end:auto;color:var(--red)">Remove my part</button>' : ''}<button type="button" class="ghost" id="dCancel">Cancel</button><button class="p">${esc(o.ok || 'Save')}</button></div>`,
+    () => onSave(Object.fromEntries(fields.map(x => [x.k, x.type === 'check' ? $('#x-' + x.k).checked : $('#x-' + x.k).value.trim()]))));
+  if (o.del) $('#dDel').onclick = async () => { await o.del(); $('#dlg').close(); };
+}
+/* Next-shift supervisor keeps (extends) a staff member of the previous shift: overtime request + justification, and the person joins this shift's team */
+function keepPrevDlg() {
+  const f = S.func, sh = S.shift, i = SH_ORDER.indexOf(sh), psh = SH_ORDER[(i + 2) % 3], pdate = sh === 'A' ? addDays(S.date, -1) : S.date;
+  const prev = onDuty(f, pdate, psh).filter(d => !(d.att && ABSENT.has(d.att.status))).map(d => d.st);
+  if (!prev.length) { toast(`Nobody found on shift ${psh} of ${dLabel(pdate)}`); return; }
+  const ends = { A: '16:00', B: '00:00', C: '08:00' };
+  fDlg(`Keep staff from previous shift · ${FUNCS[f].name}`, [{ k: 'sid', label: `Staff from shift ${psh} · ${dLabel(pdate)}`, req: 1, type: 'select', opts: [['', 'Choose…'], ...prev.map(s => [s.id, `${s.name} · ${codeFor(f, s, pdate) || '-'}`])] },
+    { k: 'from', label: 'Extended from (end of their shift)', req: 1, type: 'time', val: ends[psh] }, { k: 'to', label: 'Until', req: 1, type: 'time' }, { k: 'flight', label: 'Flight(s) or task covered', ph: 'e.g. QR1189, SITA' },
+    { k: 'reason', label: 'Reason', type: 'select', opts: ['Staff shortage (no show / sick)', 'Flight delay', 'Late loadsheet / changes', 'Peak / Umrah load', 'Irregular ops (diversion, airport hold)', 'Other'] },
+    { k: 'just', label: 'Justification: why this person was kept', req: 1, type: 'textarea', ph: 'e.g. 2 no-shows on shift B, kept to cover TK and QR until 18:00' }, byField()], async v => {
+    if (v.just.length < 10) throw new Error('Write a short justification (at least a few words)');
+    const st = prev.find(x => x.id === v.sid); const [h1, m1] = v.from.split(':').map(Number), [h2, m2] = v.to.split(':').map(Number); let mins = (h2 * 60 + m2) - (h1 * 60 + m1); if (mins < 0) mins += 1440; setMe(v.by);
+    await Store.set('ot/' + uid(), { date: S.date, month: month(), shift: sh, func: f, staffId: st.id, name: st.name, prn: st.id, duty: codeFor(f, st, pdate) || '-', from: v.from, to: v.to, mins, flight: v.flight.toUpperCase(), reason: v.reason + ' · kept from shift ' + psh + ': ' + v.just, just: v.just, kept: { shift: psh, date: pdate }, sup: v.by, status: 'Pending', at: nowStamp() });
+    const al = structuredClone(allocOf(sh, f)); al.extra = [...new Set([...(al.extra || []), st.id])]; saveAlloc(al);
+    toast(`${st.name} kept on shift ${sh}: overtime request saved (pending approval)`);
+  }, { ok: 'Keep and request overtime' });
+}
+function otDlg() {
+  const f = S.func, duty = onDuty(f, S.date, S.shift).map(d => d.st.id), st = staffOf(f).slice().sort((a, b) => duty.includes(b.id) - duty.includes(a.id) || a.name.localeCompare(b.name));
+  fDlg(`Overtime · ${FUNCS[f].name} · shift ${S.shift}`, [{ k: 'sid', label: 'Staff', req: 1, type: 'select', opts: [['', 'Choose…'], ...st.map(s => [s.id, `${s.name} · ${codeFor(f, s, S.date) || '-'}`])] }, { k: 'from', label: 'From', req: 1, type: 'time' }, { k: 'to', label: 'To', req: 1, type: 'time' }, { k: 'flight', label: 'Flight (if any)', ph: 'e.g. QR1189' },
+    { k: 'reason', label: 'Reason', type: 'select', opts: ['Flight delay', 'Late loadsheet / changes', 'Staff shortage (no show / sick)', 'Extension to cover next shift', 'Rest day cancelled', 'Irregular ops (diversion, airport hold)', 'Other'] }, byField()], async v => {
+    const s = staffOf(f).find(x => x.id === v.sid); const [h1, m1] = v.from.split(':').map(Number), [h2, m2] = v.to.split(':').map(Number); let mins = (h2 * 60 + m2) - (h1 * 60 + m1); if (mins < 0) mins += 1440; setMe(v.by);
+    await Store.set('ot/' + uid(), { date: S.date, month: month(), shift: S.shift, func: f, staffId: s.id, name: s.name, prn: s.id, duty: codeFor(f, s, S.date) || '-', from: v.from, to: v.to, mins, flight: v.flight.toUpperCase(), reason: v.reason, sup: v.by, status: 'Pending', at: nowStamp() }); toast('Overtime added');
+  }, { ok: 'Add overtime' });
+}
+async function setAtt(id, status, remarks, xtra) {
+  const f = S.func, s = staffOf(f).find(x => x.id === id), cur = S.att.find(a => a.staffId === id && a.date === S.date);
+  if (!status) { if (cur) await Store.del('att/' + cur._id); return; }
+  const by = me() || supOf(S.shift, f);
+  await Store.set('att/' + (cur ? cur._id : uid()), { date: S.date, month: month(), shift: S.shift, func: f, staffId: s.id, name: s.name, prn: s.id, duty: codeFor(f, s, S.date) || '-', status, remarks: remarks != null ? remarks : (cur ? cur.remarks : ''), ...(xtra || {}), by, at: nowStamp() });
+  toast('Attendance saved');
+}
+function attDlg() {
+  const f = S.func;
+  fDlg(`Attendance · ${FUNCS[f].name}`, [{ k: 'sid', label: 'Staff', req: 1, type: 'select', opts: [['', 'Choose…'], ...staffOf(f).map(s => [s.id, `${s.name} · ${codeFor(f, s, S.date) || '-'}`])] }, { k: 'status', label: 'Status', type: 'select', opts: ATT }, { k: 'remarks', label: 'Remarks', ph: 'e.g. called at 06:40, no answer' }, byField()],
+    async v => { setMe(v.by); setTimeout(() => attGate(v.sid, v.status, v.remarks), 50); }, { ok: 'Add record' });
+}
+function meDlg() {
+  fDlg('Who is using this device?', [{ k: 'n', label: 'Your name (supervisor)', req: 1, val: me(), list: supList() }], async v => { setMe(v.n); render(); }, { pre: '<p class="mut sm" style="margin:0">Your name is filled in on everything you enter, and you can change it on each entry.</p>' });
+}
+
+/* 1. My shift: the supervisor's guided page */
+function vShift() {
+  const f = S.func, sh = S.shift, L = logOf(sh, f), [pd, ps] = prevOf(S.date, sh), P = logGet(pd, ps, f);
+  const duty = onDuty(f, S.date, sh), al = allocOf(sh, f), fl = shiftFlights(sh);
+  const extra = (al.extra || []).map(id => staffOf(f).find(s => s.id === id)).filter(Boolean);
+  const unalloc = fl.filter(x => !(al.assign[fKey(x)] || []).length);
+  const dl = delaysFor(sh), need = dl.filter(d => !d[partOf(f)]);
+  const ot = S.ot.filter(o => o.func === f && (o.shift || sh) === sh), aud = S.audits.filter(a => a.shift === sh), eq = equipOf(sh, f);
+  const posSet = Object.keys(al.duty || {}).length;
+  const steps = [
+    ['take', 'Take over', !!L.takeover],
+    ['team', f === 'LC' ? 'Team and flight allocation' : 'Team and FIC positions', f === 'LC' ? fl.length > 0 && !unalloc.length : posSet > 0],
+    ['dly', 'Delays', !need.length],
+    ['ev', 'Shift events', (L.events || []).length > 0],
+    ['ot', 'Overtime and attendance', null],
+    ...(f === 'LC' ? [['aud', 'Shift audit', aud.length > 0]] : []),
+    ['eq', 'Devices and vehicles', !!L.equipChk],
+    ['ho', 'Hand over', !!(L.handover && L.handover.done)]];
+  const req = steps.filter(s => s[2] !== null), done = req.filter(s => s[2]).length;
+  const card = (i, s, body, tools = '') => `<section class="step ${s[2] ? 'done' : ''}" id="st-${s[0]}"><h2><span class="num">${s[2] ? '✓' : i + 1}</span>${esc(s[1])}${s[2] === null ? '<small>as needed</small>' : ''}<span class="r">${tools}</span></h2>${body}</section>`;
+  const who = [['LC supervisor', supTxt(sh, 'LC')], ['FIC supervisor', supTxt(sh, 'FIC')], ['TRC duty manager', dmOn(sh).map(d => d.st.name).join(' / ')]];
+  const prevLbl = `${SHN[ps]} ${ps}${pd !== S.date ? ' (' + dLabel(pd) + ')' : ''}`;
+  const B = {};
+  B.take = `${P ? `<div class="hand"><div><b>Handover notes</b><p>${esc(P.notes || '-').replace(/\n/g, '<br>')}</p></div><div><b>Pending for this shift</b><p>${esc(P.pending || '-').replace(/\n/g, '<br>')}</p></div></div>
+    <p class="mut sm">${P.handover && P.handover.done ? `Handed over by ${stamp(P.handover)}` : 'The previous shift has not ticked handover yet.'}${(P.equip || []).filter(e => !/^OK$/i.test(e.status)).length ? ' · Not OK: ' + esc(P.equip.filter(e => !/^OK$/i.test(e.status)).map(e => e.item + ' ' + e.status).join(', ')) : ''}</p>`
+    : `<p class="mut">Nothing was handed over from ${esc(prevLbl)}.</p>`}
+    ${L.takeover ? `<p class="okline">✓ Taken over by ${stamp(L.takeover)}</p>` : `<button class="p" data-act="takeover">I have taken over from ${esc(prevLbl)}</button>`}`;
+  const lic = []; if (f === 'LC') fl.forEach(x => (al.assign[fKey(x)] || []).forEach(a => { const ts = trnStatus(a.id, x.al); if (ts === 'exp' || ts === 'none') lic.push(`${sn(a.id)} on ${fName(x)}`); }));
+  B.team = staffOf(f).length ? `<div class="scroll"><table class="stack"><thead><tr><th>Staff</th><th>Code</th><th>${f === 'LC' ? 'Flights' : 'Position'}</th><th>Attendance</th></tr></thead><tbody>${[...duty.map(d => ({ st: d.st, code: d.code })), ...extra.map(st => ({ st, code: 'EXT' }))].map(d => {
+      const a = S.att.find(x => x.staffId === d.st.id && x.date === S.date), n = fl.filter(x => (al.assign[fKey(x)] || []).some(y => y.id === d.st.id)).length;
+      return `<tr><td><b>${esc(sn(d.st.id))}</b> <span class="mut sm">${esc(d.st.name)}</span>${al.sup === d.st.name ? ' <span class="tag ok">Supervisor</span>' : ''}<span class="sm">${telLink(d.st.id)}</span>${f === 'LC' ? trnLine(d.st.id) : ''}</td><td><span class="tag">${esc(d.code)}</span></td>
+       <td>${f === 'LC' ? `${n}${(al.duty || {})[d.st.id] ? ' · ' + esc(al.duty[d.st.id]) : ''}` : `<select id="po-${esc(d.st.id)}" data-act="duty" data-id="${esc(d.st.id)}" aria-label="Position for ${esc(d.st.name)}" style="min-height:36px;font-size:14px;padding:4px 8px"><option value="">-</option>${FUNCS.FIC.duties.map(x => `<option ${(al.duty || {})[d.st.id] === x ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>`}</td>
+       <td><select id="at-${esc(d.st.id)}" data-act="attSet" data-id="${esc(d.st.id)}" aria-label="Attendance for ${esc(d.st.name)}" class="${a ? (ABSENT.has(a.status) ? 'selbad' : 'selam') : ''}" style="min-height:36px;font-size:14px;padding:4px 8px"><option value="">Present</option>${ATT.map(x => `<option ${a && a.status === x ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></td></tr>`; }).join('') || '<tr><td colspan="4" class="mut">Nobody rostered on this shift.</td></tr>'}</tbody></table></div>
+    <div class="row" style="margin-top:10px">${f === 'LC' ? `<a href="#flights"><button class="p">Allocate flights</button></a><span class="sm ${unalloc.length ? 'warnt' : 'mut'}">${fl.length ? (unalloc.length ? `${unalloc.length} of ${fl.length} flights not allocated` : `All ${fl.length} flights allocated`) : 'No DFS flights for this shift yet'}</span>` : `<span class="mut sm">Positions as on the FIC form: SITA, RADIO, FLYNAS and O.C.C.</span>`}
+      <select id="supSel" data-act="sup" aria-label="Shift supervisor" style="width:auto;min-height:40px;margin-inline-start:auto"><option value="">Shift supervisor…</option>${[...duty.map(d => d.st), ...extra].map(st => `<option ${al.sup === st.name ? 'selected' : ''}>${esc(st.name)}</option>`).join('')}</select></div>
+    ${lic.length ? `<div class="al"><span class="dot r"></span><div class="sm">Training record check: ${esc(lic.join(', '))}</div></div>` : ''}` : noRoster(f);
+  B.dly = `${dl.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Flight</th><th>LC part</th><th>FIC part</th><th></th></tr></thead><tbody>${dl.map(d => `<tr class="${!d[partOf(f)] ? 'needme' : ''}"><td><b>${esc(d.flt)}</b></td><td>${partCell(d, 'lc')}</td><td>${partCell(d, 'fic')}</td><td><button class="sm ${!d[partOf(f)] ? 'p' : 'ghost'}" data-act="dly" data-id="${esc(d._id)}">${d[partOf(f)] ? 'Edit' : 'Add ' + f + ' part'}</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="mut">No delays logged for this shift.</p>'}
+    <p class="mut sm" style="margin:6px 0 0">LC enters who gave the delay, who confirmed it from SGS and whether the MVT was sent. FIC enters the final FIDS code and text and whether it is chargeable on SGS. Both parts sit on the same record.</p>`;
+  B.ev = `${(L.events || []).length ? L.events.map((e, i) => `<div class="ev"><div>${esc(e.t).replace(/\n/g, '<br>')}<div class="by">✎ ${stamp(e)}</div></div><button class="sm ghost" data-act="evDel" data-i="${i}" aria-label="Remove event">×</button></div>`).join('') : '<p class="mut">No events yet.</p>'}`;
+  B.ot = `<div class="grid g2" style="margin:0"><div><h3>Overtime <small class="mut">${ot.length}</small></h3>${ot.length ? ot.map(o => `<div class="ev"><div><b>${esc(o.name)}</b> ${esc(o.from)}–${esc(o.to)} (${(o.mins / 60).toFixed(1)} h)<div class="sm">${esc([o.flight, o.reason].filter(Boolean).join(' · '))}</div><div class="by">✎ ${esc(o.sup)} · ${esc(o.status)}</div></div><button class="sm ghost" data-act="otDel" data-id="${esc(o._id)}" aria-label="Remove">×</button></div>`).join('') : '<p class="mut">None.</p>'}</div>
+    <div><h3>Attendance <small class="mut">${S.att.filter(a => a.func === f).length} today</small></h3>${S.att.filter(a => a.func === f).map(a => `<div class="ev"><div><b>${esc(a.name)}</b> <span class="tag ${ABSENT.has(a.status) ? 'bad' : 'am'}">${esc(a.status)}</span> <span class="mut sm">${esc(a.duty)}</span>${a.remarks ? `<div class="sm">${esc(a.remarks)}</div>` : ''}<div class="by">✎ ${stamp(a)}</div></div><button class="sm ghost" data-act="attDel" data-id="${esc(a._id)}" aria-label="Remove">×</button></div>`).join('') || '<p class="mut">All present.</p>'}</div></div>`;
+  B.aud = aud.length ? aud.map(a => `<p class="okline">✓ ${esc(a.name)} on ${esc(a.flight)} · ${Object.values(a.items).filter(i => i.r === 'Finding').length} finding(s) · by ${esc(a.sup)}</p>`).join('') : `<p class="mut">One audit per shift: pick one agent and one of their flights.</p><a href="#audit"><button class="p">Start shift audit</button></a>`;
+  B.eq = `${eq.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Item</th><th>Status</th><th>Remarks</th><th></th></tr></thead><tbody>${eq.map((e, i) => `<tr><td>${esc(e.item)}</td><td><select id="eqs-${i}" data-act="eqStat" data-i="${i}" aria-label="Status of ${esc(e.item)}" class="${/^OK$/i.test(e.status) ? '' : 'selbad'}" style="min-height:36px;font-size:14px;padding:4px 8px">${['OK', 'U/S', 'Missing', 'Damaged', 'With maintenance'].map(x => `<option ${e.status === x ? 'selected' : ''}>${x}</option>`).join('')}${['OK', 'U/S', 'Missing', 'Damaged', 'With maintenance'].includes(e.status) ? '' : `<option selected>${esc(e.status)}</option>`}</select></td><td><input id="eqr-${i}" data-act="eqRem" data-i="${i}" value="${esc(e.remarks || '')}" aria-label="Remarks for ${esc(e.item)}" style="min-height:36px;font-size:14px;padding:4px 8px"></td><td><button class="sm ghost" data-act="eqDel" data-i="${i}" aria-label="Remove item">×</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="mut">No items yet. Add the cars, radios and devices this shift is responsible for.</p>'}
+    ${eq.some(e => e.carried) ? '<p class="mut sm">List carried over from the last shift. Check each item, then confirm.</p>' : ''}
+    <div class="row" style="margin-top:8px">${L.equipChk ? `<span class="okline">✓ Checked by ${stamp(L.equipChk)}</span>` : `<button class="p" data-act="eqChk" ${eq.length ? '' : 'disabled'}>Confirm all items checked</button>`}</div>`;
+  const [nd, ns] = nextOf(S.date, sh);
+  B.ho = `<div class="grid g2" style="margin:0"><div class="f"><label for="hoN">Handover notes for ${esc(SHN[ns])} ${esc(ns)}</label><textarea id="hoN" data-act="logf" data-f="notes" placeholder="Aircraft on ground, diversions, open issues">${esc(L.notes || '')}</textarea></div>
+    <div class="f"><label for="hoP">Pending items</label><textarea id="hoP" data-act="logf" data-f="pending" placeholder="What the next shift must follow up">${esc(L.pending || '')}</textarea></div></div>
+    <p class="mut sm" style="margin:0 0 8px">Only these two boxes go to the next shift. Everything else stays in this shift's record.</p>
+    ${L.handover && L.handover.done ? `<div class="row"><span class="okline">✓ Checked and handed over by ${stamp(L.handover)}</span><button class="sm ghost" data-act="hoUndo">Undo</button></div>` : `<button class="p" data-act="handover">Shift checked and handed over</button>${L.equipChk ? '' : ' <span class="sm warnt">Devices and vehicles not confirmed yet</span>'}`}`;
+  const tools = { dly: '<button class="sm p" data-act="dly">Add delay</button>', ev: '<button class="sm ghost" data-act="opsNormal">All ops normal</button><button class="sm p" data-act="addEv">Add event</button>', ot: '<button class="sm ghost" data-act="addAtt">Attendance</button><button class="sm ghost" data-act="keepPrev">Keep staff from previous shift</button><button class="sm p" data-act="addOT">Add overtime</button>', eq: '<button class="sm ghost" data-act="eqAdd">Add item</button>' };
+  const due = isAdmin() && S.trn ? trnDue(30) : [], dEx = due.filter(x => x.n < 0).length;
+  const adminBar = due.length ? `<div class="banner" style="margin-bottom:12px">⏰ Admin reminder: ${dEx} licence/DG item${dEx === 1 ? '' : 's'} expired and ${due.length - dEx} due within 30 days. <a href="#kpi" data-act="kpiTab" data-k="due">Open admin analytics</a></div>` : '';
+  return adminBar + `<section class="hero"><div><p>${esc(FUNCS[f].name)} · ${esc(dLabel(S.date))} · ${esc(SHCODE[sh])}</p><h1>${SHN[sh]} shift ${esc(sh)}</h1>
+     <p>You: <b>${esc(me() || 'not set')}</b> ${SESSION ? '' : `<button class="sm linkb" data-act="meSet">${me() ? 'change' : 'set your name'}</button>`}</p>
+     <div class="prog" role="progressbar" aria-valuemin="0" aria-valuemax="${req.length}" aria-valuenow="${done}"><i style="width:${done / req.length * 100}%"></i></div><p class="sm">${done} of ${req.length} steps done</p></div>
+    <div class="with"><b>With you this shift <button class="sm ghost" data-act="lead" style="min-height:28px;padding:2px 8px;margin-inline-start:6px" title="Change the supervisor or TRC duty manager, or add a second supervisor">Change</button></b>${leadOf(sh) && leadOf(sh).why ? `<div class="sm" style="opacity:.85">Changed: ${esc(leadOf(sh).why)} · ${esc(leadOf(sh).by || '')}</div>` : ''}${who.map(w => `<div><span>${esc(w[0])}</span>${esc(w[1] || '-')}</div>`).join('')}</div></section>
+   <nav class="jump" aria-label="Steps">${steps.map((s, i) => `<a href="#shift" data-act="jump" data-k="${s[0]}" class="${s[2] ? 'd' : ''}">${s[2] ? '✓' : i + 1} ${esc(s[1])}</a>`).join('')}</nav>
+   <div class="steps">${steps.map((s, i) => card(i, s, B[s[0]], tools[s[0]] || '')).join('')}</div>`;
+}
+
+/* 2. Flight allocation (LC) */
+const dlyTag = (x, fs) => { if (x.task || x.grp) return ''; const nm = fName(x).replace(/ ARR$/, ''), dl = (S.delays || []).find(d => d.flt === nm), t = [];
+  if (x.etd != null) t.push(x.moved ? `delayed from shift ${x.moved} · STD ${hhmm(x.std)}` : `DLY · ETD ${hhmm(x.etd)}${etdOf(x).d && !x.d ? ' +1' : ''}`);
+  else if (fs === 'DLY') t.push('DLY');
+  if (dl) t.push('delay logged' + (dl.lc && dl.lc.time ? ' ' + dl.lc.time : dl.fic && dl.fic.time ? ' ' + dl.fic.time : ''));
+  if (fs === 'DIV') t.push('DIVERTED');
+  return t.length ? ` <span class="tag bad">${esc(t.join(' · '))}</span>` : ''; };
+const pendRole = {};
+const FST = { '': 'Operating', DLY: 'Delayed', DIV: 'Diverted', CANX: 'Cancelled', CGO: 'Cargo only', XXLD: 'Cancelled' }, FSTS = { '': 'OPS', DLY: 'DLY', DIV: 'DIV', CANX: 'CANX', CGO: 'CGO' };
+function vAlloc() {
+  const f = S.func, sh = S.shift, al = allocOf(sh), fl = shiftFlights(sh), duty = onDuty(f, S.date, sh);
+  if (!staffOf(f).length) return noRoster(f);
+  const extra = (al.extra || []).map(id => staffOf(f).find(s => s.id === id)).filter(Boolean).map(st => ({ st, code: 'EXT', att: null }));
+  const team = [...duty, ...extra];
+  const avail = team.filter(d => !(d.att && UNAV.has(d.att.status)));
+  const gone = team.filter(d => d.att && UNAV.has(d.att.status) && fl.some(x => (al.assign[fKey(x)] || []).some(a => a.id === d.st.id && a.role !== 'Shadow')));
+  const load = {}; fl.forEach(x => (al.assign[fKey(x)] || []).forEach(a => { if (a.role !== 'Shadow') load[a.id] = (load[a.id] || 0) + 1; })); const mx = Math.max(3, ...Object.values(load));
+  const sups = team.filter(d => isSup(d.st));
+  const optsFor = x => avail.map(d => { const ts = f === 'LC' ? trnStatus(d.st.id, x.al) : null; return { d, ts, o: ts === 'lic' ? 0 : ts === 'fam' ? 1 : ts === null ? 2 : 3 }; }).sort((a, b) => a.o - b.o).map(({ d, ts }) => `<option value="${esc(d.st.id)}">${ts ? TRN_MARK[ts] : ''}${esc(sn(d.st.id))}${isSup(d.st) || al.sup === d.st.name ? ' · SUP' : ''} · ${esc(d.code)} (${load[d.st.id] || 0})${ts === 'exp' ? ' · expired' : ts === 'none' ? ' · no ' + esc(x.al) : ''}</option>`).join('');
+  const offShift = staffOf(f).filter(st => !team.some(d => d.st.id === st.id));
+  const flRows = fl.map(x => { const k = fKey(x), as = al.assign[k] || [], fs = (al.fst || {})[k] || ''; return `<tr class="${fs ? 'fst' : ''}"><td>${x.task ? '<span class="tag">Task</span>' : `<b>${hhmm(x.std)}</b>`}${x.d ? '<small class="mut"> +1</small>' : ''}</td><td>${esc(fName(x))} ${x.type === 'UMRAH' ? '<span class="tag um">Umrah</span>' : ''}${dlyTag(x, fs)}<div class="mut sm">${x.grp ? `${esc(x.dest)} · <span title="${esc(x.list.join(', '))}">${esc(x.list.slice(0, 6).join(', '))}${x.n > 6 ? '…' : ''}</span>` : esc([x.arr ? 'from ' + (x.org || '?') + ' · STA' : '', x.dest, x.reg, x.stand].filter(Boolean).join(' · '))}</div></td><td>${as.map((a, i) => { const ts = f === 'LC' ? trnStatus(a.id, x.al) : null; const bad = ts === 'exp' || ts === 'none', hit = issFor(k).some(z => z.staff.includes(a.id)), out = gone.some(g => g.st.id === a.id) && a.role !== 'Shadow'; return `<span class="chip ${bad ? 'warn' : ''} ${a.role === 'Shadow' ? 'shd' : ''}" ${hit || out ? 'style="outline:2px solid var(--red)"' : ''} title="${ts ? esc(TRN_TXT[ts] + ' for ' + x.al) : ''}"><button class="cn" data-act="chipM" data-k="${esc(k)}" data-i="${i}" title="Transfer, add a shadow or change role">${out ? '<s>' : ''}${bad ? '⚠ ' : ''}${esc(sn(a.id))}${a.role ? ' · ' + esc(a.role) : ''}${out ? '</s>' : ''}</button><button data-act="unassign" data-k="${esc(k)}" data-i="${i}" aria-label="Remove">×</button></span>`; }).join('')}${!as.length ? (fs ? `<span class="tag">${esc(FST[fs])}</span>` : '<span class="tag bad">Not allocated</span>') : ''}${f === 'LC' && issFor(k).length ? '<div style="margin-top:4px">' + issTag(k) + '</div>' : ''}</td><td><div class="row" style="flex-wrap:nowrap"><select id="as-${esc(k)}" data-act="assign" data-k="${esc(k)}" aria-label="Add staff to ${esc(fName(x))}" style="min-height:38px;font-size:14px;padding:4px 6px"><option value="">+ Staff</option>${optsFor(x)}</select><select data-act="role" data-k="${esc(k)}" aria-label="Role" title="Pick a role, then the staff (or add the staff first, then the role). Add as many staff as needed, e.g. H/O + T/O or trainer + OJT." style="min-height:38px;width:78px;flex:none;font-size:14px;padding:4px 6px"><option value="">Role</option>${['H/O', 'T/O', 'PRE', 'OJT', 'Shadow'].map(r => `<option ${pendRole[k] === r ? 'selected' : ''}>${r}</option>`).join('')}</select><select data-act="fst" data-k="${esc(k)}" aria-label="Flight status" title="Flight status: OPS operating, DLY delayed (asks for the new ETD), DIV diverted, CANX cancelled, CGO cargo only" style="min-height:38px;width:78px;flex:none;font-size:14px;padding:4px 6px">${Object.entries(FSTS).map(([v, t]) => `<option value="${v}" title="${esc(FST[v])}" ${fs === v || (fs === 'XXLD' && v === 'CANX') ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>${f === 'LC' ? `<button type="button" class="ghost sm" data-act="iss" data-k="${esc(k)}" title="Report a flight issue: SGS-related LS delay, airline complaint or staff failure (counts in staff KPI)" aria-label="Report an issue on ${esc(fName(x))}" style="min-height:38px;flex:none;padding:4px 9px;color:var(--red)">⚑</button>` : ''}</div></td></tr>`; }).join('');
+  return `<div class="card"><h2>${esc(FUNCS[f].name)} · ${SHN[sh]} ${esc(sh)} · ${esc(dLabel(S.date))}<span class="r">
+      <select id="supSel" data-act="sup" aria-label="Shift supervisor" style="width:auto;min-height:40px"><option value="">Supervisor…</option>${team.map(d => `<option ${al.sup === d.st.name ? 'selected' : ''}>${esc(d.st.name)}</option>`).join('')}${sups.length ? '' : ''}</select>
+      ${f === 'LC' ? '<button class="ghost sm" data-act="copyY" title="Same shift yesterday: same flight numbers to the same people, if they are on duty today">Copy yesterday</button><button class="p sm" data-act="auto">Auto-allocate the rest</button><button class="ghost sm" data-act="clear">Clear</button>' : ''}</span></h2>
+    <p class="mut sm" style="margin:0">${f === 'LC' && S.trn ? '<span title="From the LC training record. Shown here for supervisors only, not in the shared allocation.">✓ licensed · ~ familiar · ! expired · ✗ no cover</span> · ' : ''}${fl.filter(x => !x.task).length} flights from the DFS (plus SITA and SITA Hajj tasks) with STD ${esc(hhmm(S.set.win[sh][0]))}–${esc(hhmm(S.set.win[sh][1]))} UTC · ${avail.length} staff available. Changes save automatically for everyone. Tap a name on a flight to transfer it or add a shadow; ⇄ on a staff card moves or swaps a whole flight line.</p>${gone.map(d => `<div class="banner" style="margin:10px 0 0;background:#fbe0dd;color:var(--red)">⚠ <b>${esc(d.st.name)}</b> is ${esc(d.att.status)}${d.att.remarks ? ' (' + esc(d.att.remarks) + ')' : ''} and still has ${fl.filter(x => (al.assign[fKey(x)] || []).some(a => a.id === d.st.id && a.role !== 'Shadow')).length} flight(s) on this shift. <button class="sm p" data-act="lineM" data-id="${esc(d.st.id)}">Redistribute</button> <button class="sm ghost" data-act="spread" data-id="${esc(d.st.id)}" title="Take them off their flights from a time you choose, then auto-allocate those flights across available staff">Spread automatically</button></div>`).join('')}</div>
+  <div class="grid g3">
+    <div class="card"><h2>Flights${f === 'LC' ? `<span class="r"><button class="sm ghost" data-act="arrPick" title="Add arrivals of this shift as tasks">Arrivals (${(al.arrPick || []).filter(k => shiftArrs(sh).some(x => fKey(x) === k)).length}/${shiftArrs(sh).length})</button>${shiftDeps(sh).some(x => x.al === 'XY') ? ` <button class="sm ghost" data-act="xyPick" title="Take XY flights out of the XY group to allocate them one by one">XY group</button>` : ''}</span>` : ''}</h2>${fl.length ? `<div class="scroll"><table class="stack"><thead><tr><th>STD UTC</th><th>Flight</th><th>Allocated</th><th>Add</th></tr></thead><tbody>${flRows}</tbody></table></div>` : `<div class="empty">No DFS flights for this shift. ${S.dfs ? 'Check the shift windows in Setup.' : 'Upload the DFS in <a href="#fic">FIC log &amp; DFS</a>.'}</div>`}</div>
+    <div><div class="card"><h2>Staff on shift <small>flight load</small></h2><div class="staff">${team.map(d => { const out = d.att && ABSENT.has(d.att.status); return `<div class="st ${out ? 'off' : ''}"><div class="row" style="justify-content:space-between"><span class="n" title="${esc(d.st.name)}">${(S.issues || []).some(z => z.shift === sh && z.staff.includes(d.st.id)) ? '<span class="tag bad" title="Flight issue recorded this shift">⚑</span> ' : ''}${esc(sn(d.st.id))}</span><span><span class="tag" title="${esc(INF[d.code] ? INF[d.code][1] + ' LT' : '')}">${esc(d.code)}${d.cont ? ' · cont.' : ''}</span> ${d.att ? `<span class="tag ${out || UNAV.has(d.att.status) ? 'bad' : 'am'}">${esc(d.att.status)}</span>` : ''} <b>${load[d.st.id] || 0}</b>${load[d.st.id] ? ` <button class="sm ghost" data-act="lineM" data-id="${esc(d.st.id)}" title="Move or swap this agent's flights" aria-label="Move or swap flights of ${esc(d.st.name)}" style="min-height:30px;padding:2px 8px">⇄</button>` : ''}</span></div><div class="load"><u style="width:${(load[d.st.id] || 0) / mx * 100}%"></u></div>${f === 'LC' ? trnLine(d.st.id) : ''}
+        <div class="two"><select id="du-${esc(d.st.id)}" data-act="duty" data-id="${esc(d.st.id)}" aria-label="Duty for ${esc(d.st.name)}"><option value="">Duty: flights</option>${FUNCS[f].duties.filter(x => x !== 'Flights').map(x => `<option ${(al.duty || {})[d.st.id] === x ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select><input id="no-${esc(d.st.id)}" data-act="note" data-id="${esc(d.st.id)}" aria-label="Note for ${esc(d.st.name)}" placeholder="Note" value="${esc((al.note || {})[d.st.id] || '')}"></div></div>`; }).join('') || '<div class="empty">Nobody rostered on this shift.</div>'}</div>
+      <div class="f" style="margin-top:12px"><label for="addX">Add staff from another shift (extension or OT)</label><select id="addX" data-act="extra"><option value="">Choose…</option>${offShift.map(st => `<option value="${esc(st.id)}">${esc(st.name)} · ${esc(codeFor(f, st, S.date) || '-')}</option>`).join('')}</select></div></div>
+    </div>
+  </div>
+  </div>`;
+}
+async function copyYesterday() {
+  const f = S.func, sh = S.shift, pd = addDays(S.date, -1);
+  const prev = await Store.getOnce(`alloc/${pd}-${f}-${sh}`);
+  if (!prev || !Object.keys(prev.assign || {}).length) return toast('No allocation saved for this shift yesterday');
+  const al = structuredClone(allocOf(sh)), team = [...onDuty(f, S.date, sh).filter(d => !(d.att && ABSENT.has(d.att.status))).map(d => d.st.id), ...(al.extra || [])];
+  const byName = {}; Object.entries(prev.assign).forEach(([k, as]) => { byName[k.split('-')[0]] = as; });
+  let n = 0, skipped = 0;
+  for (const x of shiftFlights(sh)) { const k = fKey(x); if ((al.assign[k] || []).length || (al.fst || {})[k]) continue; const as = (byName[fName(x)] || []).filter(a => team.includes(a.id)); if (byName[fName(x)] && !as.length) skipped++; if (as.length) { al.assign[k] = as.map(a => ({ id: a.id, role: a.role || '' })); n++; } }
+  Object.entries(prev.duty || {}).forEach(([id, du]) => { if (team.includes(id) && !(al.duty || {})[id]) { al.duty = al.duty || {}; al.duty[id] = du; } });
+  saveAlloc(al); render(); toast(`${n} flight(s) copied from yesterday${skipped ? `, ${skipped} left open (staff not on duty today)` : ''}. Check, then auto-allocate the rest.`);
+}
+function autoAllocate() {
+  const f = S.func, sh = S.shift, al = structuredClone(allocOf(sh)), fl = shiftFlights(sh);
+  const extra = (al.extra || []).map(id => ({ st: staffOf(f).find(s => s.id === id), code: 'EXT' })).filter(x => x.st);
+  const pool = [...onDuty(f, S.date, sh), ...extra].filter(d => !(d.att && UNAV.has(d.att.status)) && !isSup(d.st) && !(al.duty || {})[d.st.id]);
+  if (!pool.length) return toast('No staff on flight duty');
+  const load = {}, last = {}; const t = x => (x.d ? 2400 : 0) + Math.floor(x.std / 100) * 60 + x.std % 100;
+  fl.forEach(x => (al.assign[fKey(x)] || []).forEach(a => { if (a.role === 'Shadow') return; load[a.id] = (load[a.id] || 0) + 1; last[a.id] = Math.max(last[a.id] || -999, t(x)); }));
+  let n = 0;
+  for (const x of fl) {
+    const k = fKey(x); if (x.task) continue; if ((al.assign[k] || []).some(a => a.role !== 'Shadow') || (al.fst || {})[k]) continue;
+    const lic = d => { const ts = trnStatus(d.st.id, x.al); return ts === 'lic' ? 3 : ts === 'fam' ? 2 : ts === null ? 1 : 0; };
+    const gap = d => t(x) - (last[d.st.id] ?? -999) >= 40;
+    const cands = [...pool].sort((a, b) => (lic(b) - lic(a)) || (gap(b) - gap(a)) || ((load[a.st.id] || 0) - (load[b.st.id] || 0)) || ((last[a.st.id] ?? -999) - (last[b.st.id] ?? -999)));
+    const p = cands[0]; al.assign[k] = [{ id: p.st.id, role: '' }, ...(al.assign[k] || [])]; load[p.st.id] = (load[p.st.id] || 0) + 1; last[p.st.id] = t(x); n++;
+  }
+  saveAlloc(al); render(); toast(n + ' flight(s) allocated, balanced by load and training record');
+}
+
+/* 3. Roster */
+let rq = '', rg = '', rMode = 'F';
+function vRoster() {
+  const dm = rMode === 'DM', f = dm ? 'DM' : S.func, st = staffOf(f), m = month(), [y, mo] = m.split('-').map(Number), days = new Date(y, mo, 0).getDate();
+  const groups = [...new Set(st.map(s => s.group || s.team || '').filter(Boolean))];
+  const list = st.filter(s => (!rq || (s.name + ' ' + s.id).toLowerCase().includes(rq.toLowerCase())) && (!rg || (s.group || s.team) === rg));
+  const meta = S.rmeta[f];
+  const cls = c => { const L = letter(c); return L || (c === 'V' ? 'V' : 'X'); };
+  const ds = Array.from({ length: days }, (_, i) => `${m}-${pad(i + 1)}`);
+  const tot = {}; ds.forEach(iso => tot[iso] = { A: 0, B: 0, C: 0 }); st.forEach(s => ds.forEach(iso => { const L = letter(codeFor(f, s, iso)); if (L) tot[iso][L]++; }));
+  const fname = dm ? 'Department duty managers (TCC DM)' : FUNCS[f].name;
+  return `<div class="tabs" style="margin:0 0 10px"><button class="sm" data-act="rMode" data-m="F" aria-pressed="${!dm}">${esc(FUNCS[S.func].name)} roster</button><button class="sm" data-act="rMode" data-m="DM" aria-pressed="${dm}">Duty managers · reference</button></div>
+  <div class="card"><h2>${esc(fname)} roster · ${esc(new Date(y, mo - 1, 1).toLocaleDateString('en-GB', { month: 'long', year: 'numeric' }))}<span class="r"><label class="sm" style="display:inline-flex"><input type="file" id="${dm ? 'dmFile' : 'rFile'}" accept=".xlsx,.xls,.csv" hidden><span class="p" style="background:var(--pet);color:#fff;border-radius:8px;padding:9px 14px;cursor:pointer">${dm ? 'Upload department roster (TCC view)' : 'Upload monthly roster'}</span></label>${dm ? '' : '<button class="ghost sm" data-act="rExport">Export .xlsx</button>'}</span></h2>
+   <p class="mut sm" style="margin:0 0 10px">${meta ? `${st.length} staff · uploaded ${esc(meta.at || '')} ${meta.file ? '· ' + esc(meta.file) : ''}` : 'Nothing uploaded for this month.'} ${dm ? 'Read-only reference: TRC duty managers and their duty per day, taken from the TCC_DM rows of the department roster. The duty manager on shift is shown on the Shift board.' : 'Tap a cell to change duty for that day: the change is logged with a reason and shown with an amber outline.'}</p>
+   <div class="row"><input id="rq" placeholder="Search name or PRN" value="${esc(rq)}" style="max-width:260px"><select id="rg" style="max-width:220px"><option value="">All groups / teams</option>${groups.map(g => `<option ${g === rg ? 'selected' : ''}>${esc(g)}</option>`).join('')}</select></div></div>
+  ${st.length ? `<div class="card" style="margin-top:12px;padding:0"><div class="scroll" style="max-height:70vh"><table class="cal"><thead><tr><th class="n">Staff</th>${ds.map(iso => `<th class="${iso === S.date ? 'today' : ''}">${+iso.slice(8)}<br><span class="mut">${'SMTWTFS'[new Date(iso + 'T12:00').getDay()]}</span></th>`).join('')}</tr>
+   <tr><th class="n mut">On A / B / C</th>${ds.map(iso => `<th class="mut" style="font-size:10.5px;line-height:1.2">${tot[iso].A}<br>${tot[iso].B}<br>${tot[iso].C}</th>`).join('')}</tr></thead>
+   <tbody>${list.map(s => `<tr><td class="n" title="${esc(s.name)}">${esc(s.name)} <span class="mut">${esc(s.id)}</span></td>${ds.map(iso => { const c = codeFor(f, s, iso), a = ((S.adj[f] || {})[iso] || {})[s.id]; return `<td class="${cls(c)} ${a ? 'adj' : ''} ${iso === S.date ? 'today' : ''}"><button data-act="${dm ? 'nop' : 'cell'}" ${dm ? 'tabindex="-1" style="cursor:default"' : ''} data-id="${esc(s.id)}" data-d="${iso}" title="${esc(a ? 'Changed: ' + a.reason + ' by ' + a.by : '')}">${esc(c || '·')}</button></td>`; }).join('')}</tr>`).join('')}</tbody></table></div></div>` : noRoster(f)}`;
+}
+function cellDialog(id, iso) {
+  const f = S.func, st = staffOf(f).find(s => s.id === id), cur = codeFor(f, st, iso), a = ((S.adj[f] || {})[iso] || {})[id];
+  const codes = Object.keys(window.LEGEND || {}).concat(['A6', 'B16', 'C26', 'A11', 'A14', 'C14', 'A24', 'C24'], INFORM.map(r => r[0]), ['R', 'V', 'TR', 'SL', 'OFF']);
+  openDlg(`<h3 style="margin:0">${esc(st.name)} · ${esc(dLabel(iso))}</h3><p class="mut sm" style="margin:0">Roster code: <b>${esc(st.codes[dayIdx(iso)] || '-')}</b>${a ? ` · changed to <b>${esc(a.code)}</b> (${esc(a.reason)}, ${esc(a.by)})` : ''}</p>
+   <div class="fg"><div class="f"><label for="dc">New code</label><input id="dc" list="codes" value="${esc(cur)}" required><datalist id="codes">${[...new Set(codes)].map(c => `<option value="${esc(c)}">${INF[c] ? esc(INF[c][1] + ' · ' + INF[c][2] + 'h' + (INF[c][3] ? ' · OT ' + INF[c][3] + 'h' : '') + ' · ' + INF_G[INF[c][4]]) : ''}</option>`).join('')}</datalist><div class="mut sm" id="dcT"></div></div>
+   <div class="f"><label for="dr">Reason</label><select id="dr">${['Duty swap', 'Shift change (ops need)', 'Overtime / extension', 'Rest day cancelled (OT)', 'Sick leave', 'Emergency leave', 'Training', 'Vacation', 'Correction'].map(x => `<option>${x}</option>`).join('')}</select></div></div>
+   <div class="f"><label for="db">Changed by</label><input id="db" value="${esc(localStorage.getItem('sgs-me') || '')}" required placeholder="Your name"></div>
+   <div class="row" style="justify-content:flex-end">${a ? '<button type="button" class="ghost" id="dUndo">Restore roster code</button>' : ''}<button type="button" class="ghost" value="x" id="dCancel">Cancel</button><button class="p">Save change</button></div>`,
+    async () => { const by = $('#db').value.trim(); try { localStorage.setItem('sgs-me', by); } catch (e) {} await saveAdj(f, iso, id, { code: $('#dc').value.trim().toUpperCase(), reason: $('#dr').value, by, at: nowStamp() }); });
+  const u = $('#dUndo'); if (u) u.onclick = async () => { await saveAdj(f, iso, id, null); $('#dlg').close(); };
+}
+async function saveAdj(f, iso, id, val) {
+  const ch = { ...(((S.adj[f] || {})[iso]) || {}) }; if (val) ch[id] = val; else delete ch[id];
+  ((S.adj[f] = S.adj[f] || {}))[iso] = ch;
+  await Store.set(`adj/${iso}-${f}`, { date: iso, month: iso.slice(0, 7), func: f, changes: ch }); toast('Duty change saved'); render();
+}
+
+/* 3b. LC training record */
+let tAir = '', tq = '';
+function vTraining() {
+  if (S.func !== 'LC') return `<div class="empty">The training record is for FAL Load Control. Switch the function to FAL Load Control at the top.</div>`;
+  const t = S.trn, ros = new Set(staffOf('LC').map(s => s.id));
+  const head = `<div class="card"><h2>LC training record <small>licences, DG and airline familiarity</small><span class="r"><label class="sm" style="display:inline-flex"><input type="file" id="trnFile" accept=".xlsx,.xls" hidden><span class="p" style="background:var(--pet);color:#fff;border-radius:8px;padding:9px 14px;cursor:pointer">Upload training log</span></label></span></h2>
+   <p class="mut sm" style="margin:0">For LC supervisors' reference. It also shows under each agent's name in Flight allocation, and marks each name in the "+ Staff" list for that flight's airline. It is never added to the shared allocation or any exported file.${t ? ` · Updated ${esc(t.at || '')} ${t.file ? '· ' + esc(t.file) : ''}` : ''}</p></div>`;
+  if (!t) return head + `<div class="empty">No training record loaded yet. Upload the ALL COMPLETE TRNG LOG file.</div>`;
+  const ids = Object.keys(t.staff).filter(id => !EXCL.has(id)).sort((a, b) => (ros.has(b) - ros.has(a)) || t.staff[a].name.localeCompare(t.staff[b].name));
+  const cnt = { exp: 0, soon: 0, dg: 0 }; const items = [];
+  ids.forEach(id => { const r = t.staff[id]; if (r.dg && daysTo(r.dg) < 0) { cnt.dg++; items.push([daysTo(r.dg), r.name, 'DG', r.dg]); } else if (r.dg && daysTo(r.dg) <= 60) { cnt.soon++; items.push([daysTo(r.dg), r.name, 'DG', r.dg]); }
+    Object.entries(r.lic || {}).forEach(([a, v]) => { const n = daysTo(v); if (n === null) return; if (n < 0) { cnt.exp++; items.push([n, r.name, a, v]); } else if (n <= 60) { cnt.soon++; items.push([n, r.name, a, v]); } }); });
+  items.sort((a, b) => a[0] - b[0]);
+  const air = [...new Set([...(t.cols || []), ...(t.famCols || [])])];
+  const who = tAir ? ids.map(id => ({ id, st: trnStatus(id, tAir) })).filter(x => x.st === 'lic' || x.st === 'fam') : [];
+  const q = tq.toLowerCase(); const list = ids.filter(id => !q || (t.staff[id].name + ' ' + id).toLowerCase().includes(q));
+  const cell = (r, a) => { const v = (r.lic || {})[a]; if (!v) return '<td class="mut">·</td>'; const n = daysTo(v); return `<td class="${n !== null && n < 0 ? 'tx' : n !== null && n <= 60 ? 'tw' : 'tk'}" title="${esc(t.types[a] || '')}">${esc(isDate(v) ? fmtD(v) : v)}</td>`; };
+  return head + `<section class="kpis tk2" style="margin:14px 0"><div class="kpi"><b>${ids.length}</b><span>Staff in record</span></div><div class="kpi ${cnt.exp ? 'warn' : 'good'}"><b>${cnt.exp}</b><span>Licences expired</span></div><div class="kpi ${cnt.dg ? 'warn' : 'good'}"><b>${cnt.dg}</b><span>DG expired</span></div><div class="kpi ${cnt.soon ? 'warn' : ''}"><b>${cnt.soon}</b><span>Expire within 60 days</span></div></section>
+  <div class="grid g2" style="margin-top:0"><div class="card"><h2>Who can work an airline <small>tap an airline</small></h2><div class="row" style="gap:4px">${air.map(a => `<button class="sm ${tAir === a ? 'p' : 'ghost'}" data-act="tAir" data-k="${esc(a)}">${esc(a)}</button>`).join('')}</div>
+    ${tAir ? `<p class="sm" style="margin:10px 0 0">${who.length ? who.map(x => `<span class="chip" style="padding-right:10px">${x.st === 'lic' ? '✓' : '~'} ${esc(sn(x.id) !== x.id ? sn(x.id) : t.staff[x.id].name)}${ros.has(x.id) ? '' : ' <span class="mut">(not on roster)</span>'}</span>`).join('') : 'Nobody on record for ' + esc(tAir) + '.'}</p><p class="mut sm">✓ licensed / system user · ~ familiar only</p>` : ''}</div>
+   <div class="card"><h2>Expired and due <small>next 60 days</small></h2>${items.length ? `<div class="scroll" style="max-height:300px"><table class="stack"><thead><tr><th>Staff</th><th>Item</th><th>Expiry</th><th>Days</th></tr></thead><tbody>${items.map(i => `<tr><td>${esc(i[1])}</td><td>${esc(i[2])}</td><td>${esc(fmtD(i[3]))}</td><td><span class="tag ${i[0] < 0 ? 'bad' : 'am'}">${i[0] < 0 ? 'Expired' : i[0] + ' days'}</span></td></tr>`).join('')}</tbody></table></div>` : '<p class="mut">Nothing expired or due.</p>'}</div></div>
+  <div class="card" style="margin-top:16px"><h2>Licence record <span class="r"><input id="tq" placeholder="Search name or PRN" value="${esc(tq)}" style="max-width:240px;min-height:38px"></span></h2>
+   <div class="scroll" style="max-height:62vh"><table class="tmx"><thead><tr><th class="n">Staff</th><th>DG</th>${(t.cols || []).map(a => `<th title="${esc(t.types[a] || '')}">${esc(a)}</th>`).join('')}<th class="fam">Familiar with</th></tr></thead><tbody>
+   ${list.map(id => { const r = t.staff[id]; const n = daysTo(r.dg); return `<tr><td class="n">${esc(r.name)} <span class="mut">${esc(id)}</span>${ros.has(id) ? '' : ' <span class="tag">not on roster</span>'}</td><td class="${!r.dg || n < 0 ? 'tx' : n <= 60 ? 'tw' : 'tk'}">${esc(r.dg ? fmtD(r.dg) : 'none')}</td>${(t.cols || []).map(a => cell(r, a)).join('')}<td class="fam sm">${esc((r.fam || []).join(' '))}</td></tr>`; }).join('')}</tbody></table></div>
+   <p class="mut sm">Dates are expiry dates. LIMITLESS, User (system user) and licence numbers (JEDR…) count as valid. Red = expired, amber = within 60 days.</p></div>`;
+}
+
+/* 5. Shift audit */
+const auditDraft = { items: {} };
+function vAudit() {
+  const f = 'LC', sh = S.shift, team = onDuty(f, S.date, sh).filter(d => !isSup(d.st)), al = allocOf(sh, f), fl = shiftFlights(sh);
+  const done = S.audits.filter(a => a.shift === sh);
+  const sid = auditDraft.staffId || '';
+  const myFl = fl.filter(x => (al.assign[fKey(x)] || []).some(a => a.id === sid));
+  return `<div class="grid g3" style="margin-top:0">
+  <form class="card audit" id="auF"><h2>LC shift audit · ${SHN[sh]} ${esc(sh)} <small>once per shift</small></h2>
+   <div class="fg"><div class="f"><label for="auS">Staff name</label><select id="auS" required><option value="">Choose…</option>${team.map(d => `<option value="${esc(d.st.id)}" ${sid === d.st.id ? 'selected' : ''}>${esc(d.st.name)}</option>`).join('')}</select></div>
+   <div class="f"><label for="auFl">Flight number</label><input id="auFl" list="auFlL" required value="${esc(auditDraft.flight || '')}"><datalist id="auFlL">${(myFl.length ? myFl : fl).map(x => `<option value="${esc(fName(x))}">`).join('')}</datalist></div></div>
+   ${DOCS.AUDIT.map(s => `<h3 style="margin:14px 0 2px;color:var(--pet)">${esc(s.t)}</h3>${s.items.map((it, i) => { const k = s.k + i, r = auditDraft.items[k] || {}; return `<div class="q"><b>${String.fromCharCode(65 + i)}.</b><div>${esc(it)}<div class="seg2"><button type="button" data-act="au" data-k="${k}" data-r="OK" aria-pressed="${r.r === 'OK'}">OK</button><button type="button" class="fd" data-act="au" data-k="${k}" data-r="Finding" aria-pressed="${r.r === 'Finding'}">Finding</button><button type="button" data-act="au" data-k="${k}" data-r="N/A" aria-pressed="${r.r === 'N/A'}">N/A</button></div>${r.r === 'Finding' ? `<input id="aun-${k}" data-act="aun" data-k="${k}" placeholder="What was found" value="${esc(r.n || '')}" style="margin-top:6px">` : ''}</div></div>`; }).join('')}`).join('')}
+   <div class="f" style="margin-top:10px"><label for="auA">Action taken / coaching</label><input id="auA" value="${esc(auditDraft.action || '')}" placeholder="e.g. briefed on GOM 7.10 MVT timing"></div>
+   <div class="f"><label for="auSup">Audited by</label><input id="auSup" required value="${esc(auditDraft.sup || me())}" list="supL"><datalist id="supL">${supList().map(n => `<option value="${esc(n)}">`).join('')}</datalist></div>
+   <button class="p" style="margin-top:8px">Save audit</button></form>
+  <div class="card"><h2>Audits on ${esc(dLabel(S.date))}</h2>${['A', 'B', 'C'].map(s => { const x = S.audits.filter(a => a.shift === s); return `<div class="al"><span class="dot ${x.length ? 'g' : ''}"></span><div><b>Shift ${s}</b> · ${x.length ? x.map(a => `${esc(a.name)} on ${esc(a.flight)} by ${esc(a.sup)} (${Object.values(a.items).filter(i => i.r === 'Finding').length} finding)`).join('; ') : 'not done'}</div></div>`; }).join('')}
+   ${done.length ? '' : '<p class="mut sm">Pick one staff member and one of their flights from this shift. Findings and actions go into the audit record export.</p>'}</div></div>`;
+}
+
+/* Flights: DFS + LC allocation */
+function dfsCard() {
+  const fl = ((S.dfs && S.dfs.flights) || []);
+  return `<div class="card" style="margin-top:16px"><h2>Daily flight schedule (DFS) · ${esc(dLabel(S.date))}<span class="r"><label class="sm" style="display:inline-flex"><input type="file" id="dfsFile" accept=".xlsx,.xls,.csv" hidden><span style="background:var(--pet);color:#fff;border-radius:8px;padding:9px 14px;cursor:pointer">${S.dfs ? 'Replace DFS' : 'Upload DFS'}</span></label><button class="sm ghost" data-act="addFlt">Add flight</button></span></h2>
+    <p class="mut sm" style="margin:0 0 8px">${S.dfs ? `${fl.length} departures · ${fl.filter(x => x.type === 'UMRAH').length} Umrah${(S.dfs.arr || []).length ? ` · ${S.dfs.arr.length} arrivals` : ''} · uploaded ${esc(S.dfs.at || '')} by ${esc(S.dfs.by || '-')} ${S.dfs.file ? '· ' + esc(S.dfs.file) : ''}` : 'Not uploaded yet. The FIC or LC supervisor uploads the daily DFS export (.xlsx or .csv with airline, flight number and STD).'} STD is UTC.</p>
+    <details ${S.dfs ? '' : 'open'} style="margin:0 0 10px"><summary><b>How to upload the DFS</b></summary><ol class="sm" style="margin:6px 0 0;padding-inline-start:20px;line-height:1.6">
+      <li>Set the <b>date</b> at the top of the page to the day of the schedule.</li>
+      <li>Export the day's schedule from the airport system: <b>FLIGHT SCHEDULE (Operationwise)</b>, station JED, Saudia/Foreign Airlines, the whole day.</li>
+      <li>Save it as <b>Excel (.xlsx)</b>, for example <i>OAL SKD 22DEC.xlsx</i>. Don't edit or re-sort it. A file with your own columns also works if it has airline code, flight number and STD (HH:MM) on each row.</li>
+      <li>Press <b>${S.dfs ? 'Replace DFS' : 'Upload DFS'}</b>, pick the file, check the count and the date shown, then press <b>Load DFS</b>.</li>
+      <li>Both sides are read: <b>departures</b> (STD, destination) and <b>arrivals</b> (STA, origin), with registration and aircraft type. Flights with "UMR" in the remarks are marked Umrah. Rows with no flight number or no time are skipped. All times are UTC.</li>
+      <li>L.C. allocation lists the departures. All XY departures of a shift are one task, "XY flights"; use <b>XY group</b> to take a flight out and give it to someone on its own. Arrivals are added only when the supervisor ticks them under <b>Arrivals</b>.</li>
+      <li>Missing a flight? Use <b>Add flight</b>. Uploading again replaces the list but keeps allocations of flights that are still in it.</li></ol></details>
+    ${fl.length ? `<details><summary>Show all ${fl.length} departures</summary><div class="scroll" style="max-height:340px"><table class="stack"><thead><tr><th>STD UTC</th><th>Flight</th><th>Type</th><th>Dest</th><th>Shift</th><th></th></tr></thead><tbody>${fl.slice().sort((a, b) => (a.d || 0) - (b.d || 0) || a.std - b.std).map(x => `<tr><td>${hhmm(x.std)}${x.d ? ' +1' : ''}</td><td>${esc(fName(x))}</td><td>${x.type === 'UMRAH' ? '<span class="tag um">Umrah</span>' : '<span class="tag">SKD</span>'}</td><td>${esc(x.dest || '')}</td><td>${['A', 'B', 'C'].filter(s => inWindow(x, s)).join('') || '-'}</td><td><button class="sm ghost" data-act="delFlt" data-k="${esc(fKey(x))}">Remove</button></td></tr>`).join('')}</tbody></table></div></details>` : ''}
+    ${(S.dfs && S.dfs.arr || []).length ? `<details><summary>Show all ${S.dfs.arr.length} arrivals</summary><div class="scroll" style="max-height:340px"><table class="stack"><thead><tr><th>STA UTC</th><th>Flight</th><th>Type</th><th>From</th><th>Reg</th><th>Shift</th></tr></thead><tbody>${S.dfs.arr.slice().sort(fSort).map(x => `<tr><td>${hhmm(x.std)}</td><td>${esc(x.al + x.no)}</td><td>${x.type === 'UMRAH' ? '<span class="tag um">Umrah</span>' : '<span class="tag">SKD</span>'}</td><td>${esc(x.org || '')}</td><td>${esc(x.reg || '')} ${esc(x.ac || '')}</td><td>${['A', 'B', 'C'].filter(s => inWindow(x, s)).join('') || '-'}</td></tr>`).join('')}</tbody></table></div></details>` : ''}</div>`;
+}
+function vFlights() { return S.func === 'LC' ? vAlloc() + dfsCard() : `<div class="card"><h2>FIC OAL · flights</h2><p class="mut" style="margin:0">Flight allocation is done by Load Control. FIC uploads or corrects the DFS here; FIC positions are set on <a href="#shift">My shift</a>.</p></div>` + dfsCard(); }
+
+/* Reports */
+let exSel = 'shiftReport', exShift = null;
+const EXP = [['shiftReport', 'Daily shift report · LC + FIC', 'One report for the day: team per shift, events, delays (both parts), devices and vehicles, handover'], ['lcAllocation', 'LC staff allocation', 'One shift, plus a personal email for each agent'], ['otForm', 'Overtime form', 'LC and FIC overtime, per shift, with who entered it'], ['attendance', 'Attendance duty report', 'LC and FIC attendance issues, per shift'], ['auditRecord', 'LC shift audit record', 'Audits done today with findings and actions']];
+function lcRows(sh) {
+  const al = allocOf(sh, 'LC'), fl = shiftFlights(sh), duty = onDuty('LC', S.date, sh); const extra = (al.extra || []).map(id => ({ st: staffOf('LC').find(s => s.id === id), code: 'EXT', att: null })).filter(x => x.st);
+  return [...duty, ...extra].map(d => { const fs = fl.filter(x => (al.assign[fKey(x)] || []).some(a => a.id === d.st.id)).map(x => { const a = al.assign[fKey(x)].find(a => a.id === d.st.id); return fName(x) + (a.role ? '(' + a.role + ')' : ''); }); const parts = [];
+    if (d.att && ABSENT.has(d.att.status)) parts.push(d.att.status); if ((al.duty || {})[d.st.id]) parts.push(al.duty[d.st.id].toUpperCase()); else if (al.sup === d.st.name) parts.push('SHIFT SUPERVISOR'); if (fs.length) parts.push(fs.join('//')); if ((al.note || {})[d.st.id]) parts.push(al.note[d.st.id]);
+    return { name: sn(d.st.id), code: d.code, assign: parts.join(' // ') || '****' }; });
+}
+function ctxData() {
+  const c = { date: S.date, logo: BRAND.logoColor, generated: nowStamp() };
+  c.flightsTotal = ((S.dfs && S.dfs.flights) || []).length;
+  const side = (sh, f) => { const l = logOf(sh, f); return { events: l.events || [], notes: l.notes || '', pending: l.pending || '', takeover: l.takeover, handover: l.handover, equip: equipOf(sh, f).filter(e => l.equip || l.equipChk), equipChk: l.equipChk }; };
+  c.shifts = SH_ORDER.map(sh => {
+    const alF = allocOf(sh, 'FIC'), pos = {}; Object.entries(alF.duty || {}).forEach(([id, du]) => (pos[du] = pos[du] || []).push(sn(id)));
+    const x = { sh, name: SHN[sh], code: SHCODE[sh], lcSup: supTxt(sh, 'LC'), ficSup: supTxt(sh, 'FIC'), dm: dmOn(sh).map(d => d.st.name), pos, lc: side(sh, 'LC'), fic: side(sh, 'FIC'), rows: lcRows(sh) };
+    x.has = x.rows.length || x.lc.events.length || x.fic.events.length || x.lc.notes || x.fic.notes || Object.keys(pos).length || x.lc.takeover || x.fic.takeover;
+    return x; });
+  c.equipEnd = FL.map(f => { const sh = ['C', 'B', 'A'].find(x => { const l = logOf(x, f); return l.equip || l.equipChk; }); if (!sh) return null; const l = logOf(sh, f); return { func: f === 'LC' ? 'Load Control' : 'FIC', sh, chk: l.equipChk, items: equipOf(sh, f).map(({ carried, ...e }) => e) }; }).filter(Boolean);
+  c.delays = delaysFor().map(d => ({ flt: d.flt, shift: d.shift, lc: d.lc || null, fic: d.fic || null }));
+  const fo = { LC: 0, FIC: 1 };
+  c.ot = S.ot.slice().sort((a, b) => (a.shift || '').localeCompare(b.shift || '') || fo[a.func] - fo[b.func] || a.from.localeCompare(b.from));
+  c.att = S.att.slice().sort((a, b) => (a.shift || '').localeCompare(b.shift || '') || fo[a.func] - fo[b.func]);
+  c.audits = S.audits.slice().sort((a, b) => a.shift.localeCompare(b.shift));
+  c.sups = []; for (const sh of SH_ORDER) { for (const f of FL) { const n = supOf(sh, f); if (n) { const st = staffOf(f).find(s => s.name === n); c.sups.push({ shift: sh, func: f + ' supervisor', name: n, prn: st ? st.id : '' }); } const n2 = sup2Of(sh, f); if (n2) { const st2 = staffOf(f).find(s => s.name === n2); c.sups.push({ shift: sh, func: `2nd ${f} supervisor${leadOf(sh)[f + '2r'] ? ' (' + leadOf(sh)[f + '2r'] + ')' : ''}`, name: n2, prn: st2 ? st2.id : '' }); } } dmOn(sh).forEach(d => c.sups.push({ shift: sh, func: 'TRC duty manager', name: d.st.name, prn: d.st.id })); }
+  const sh = exShift || S.shift, al = allocOf(sh, 'LC'), fl = shiftFlights(sh), f = 'LC';
+  const team = [...onDuty(f, S.date, sh).filter(d => !(d.att && ABSENT.has(d.att.status))), ...(al.extra || []).map(id => ({ st: staffOf(f).find(s => s.id === id), code: 'EXT' })).filter(x => x.st)];
+  c.alloc = { func: FUNCS[f].name, shift: sh, code: SHCODE[sh], sup: supTxt(sh, 'LC'), ficSup: supTxt(sh, 'FIC'), dm: dmOn(sh).map(d => d.st.name).join(' / '),
+    flights: fl.map(x => ({ std: hhmm(x.std), lt: hhmm((Math.floor(x.std / 100) + 3) % 24 * 100 + x.std % 100), next: !!x.d, flt: fName(x), type: x.type, dest: x.dest, status: (al.fst || {})[fKey(x)] || '', staff: (al.assign[fKey(x)] || []).map(a => sn(a.id) + (a.role ? ' (' + a.role + ')' : '')).join(' / ') })),
+    duties: Object.entries((al.duty || {})).reduce((acc, [id, du]) => { const r = acc.find(x => x.label === du); r ? r.staff += ' / ' + sn(id) : acc.push({ label: du, staff: sn(id) }); return acc; }, []),
+    staff: team.map(d => { const fs = fl.filter(x => (al.assign[fKey(x)] || []).some(a => a.id === d.st.id)); return { id: d.st.id, name: sn(d.st.id), full: d.st.name, sup: isSup(d.st) || al.sup === d.st.name, code: d.code, flights: fs.map(fName), flightsDetail: fs.map(x => ({ std: hhmm(x.std), lt: hhmm((Math.floor(x.std / 100) + 3) % 24 * 100 + x.std % 100), type: x.type, status: (al.fst || {})[fKey(x)] || '', flt: fName(x), role: (al.assign[fKey(x)].find(a => a.id === d.st.id) || {}).role })), duty: [(al.duty || {})[d.st.id], (al.note || {})[d.st.id]].filter(Boolean).join(' · '), email: emailOf(d.st.id), mobile: mobileOf(d.st.id) }; }) };
+  return c;
+}
+let lastDoc = null;
+function vExports() {
+  lastDoc = DOCS[exSel](ctxData());
+  const lists = { shiftReport: [S.set.to.LC, S.set.to.FIC], lcAllocation: [S.set.to.LC], auditRecord: [S.set.to.LC], otForm: [S.set.to.ALL], attendance: [S.set.to.ALL] }[exSel] || [];
+  const to = [...new Set(lists.join(',').split(/[,;\s]+/).filter(Boolean))].join(',');
+  const mail = `mailto:${encodeURIComponent(to || '')}?subject=${encodeURIComponent(lastDoc.title + ' · SGS JED')}&body=${encodeURIComponent((lastDoc.text.length > 1700 ? lastDoc.text.slice(0, 1700) + '\n…(full report attached)' : lastDoc.text) + '\n\n(Attach the downloaded file before sending.)')}`;
+  return `<div class="card"><h2>Reports <small>${esc(dLabel(S.date))} · built from what every supervisor entered</small><span class="r"><button class="sm ghost" data-act="mExport">Month OT and attendance (.xlsx)</button></span></h2><div class="docs">${EXP.map(x => `<button class="doccard" data-act="exSel" data-k="${x[0]}" aria-pressed="${exSel === x[0]}"><b>${esc(x[1])}</b><span class="mut sm">${esc(x[2])}</span></button>`).join('')}</div>
+   ${exSel === 'lcAllocation' ? `<div class="row" style="margin-top:12px"><span class="mut sm">Shift:</span><div class="tabs" style="margin:0">${['A', 'B', 'C'].map(s => `<button class="sm" data-act="exShift" data-s="${s}" aria-pressed="${(exShift || S.shift) === s}">${s}</button>`).join('')}</div></div>` : ''}
+   <div class="row" style="margin-top:12px"><button class="p" data-act="dlHtml">Download print-ready (.html → PDF)</button><button class="ghost" data-act="dlXlsx">Download Excel (.xlsx)</button>${exSel === 'lcAllocation' ? '<button class="g" data-act="shareImg">Share as picture</button>' : ''}<button class="ghost" data-act="copyTxt">${exSel === 'lcAllocation' ? 'Copy as WhatsApp text' : 'Copy email text'}</button><a class="btnl g" target="_blank" rel="noopener" href="${esc(owa(to, lastDoc.title + ' · SGS JED', (lastDoc.text.length > 1700 ? lastDoc.text.slice(0, 1700) + '\n…(full report attached)' : lastDoc.text) + '\n\n(Attach the downloaded file before sending.)'))}">Open in Outlook web</a><a class="btnl ghost" href="${esc(mail)}">Email app</a></div>
+   <p class="mut sm" style="margin:8px 0 0">Email to: ${to ? esc(to) : 'no list set yet (add one in <a href="#setup">Setup</a>)'}. <b>Open in Outlook web</b> opens a new message in your browser mailbox with the list, subject and text filled in: download the file first, then drag it into the message. Open the .html file and print to PDF for a signed copy.</p></div>
+   ${exSel === 'lcAllocation' && lastDoc.personal ? `<div class="card" style="margin-top:12px"><h2>Send each agent their own flights <small>email to PRN@saudiags.com or WhatsApp to their mobile</small></h2><div class="scroll"><table class="stack"><thead><tr><th>Agent</th><th>Contact</th><th>Flights</th><th></th></tr></thead><tbody>${lastDoc.personal.map((p, i) => `<tr><td><b>${esc(p.name)}</b></td><td class="sm">${esc(p.email)}${p.mobile ? `<br>${esc(p.mobile)}` : ''}</td><td class="sm">${esc(p.flights)}</td><td><div class="row"><a target="_blank" rel="noopener" href="${esc(owa(p.email, p.subject, p.body))}"><button class="sm">Email</button></a>${p.mobile ? `<a target="_blank" rel="noopener" href="https://wa.me/${esc(p.mobile.replace(/\D/g, ''))}?text=${encodeURIComponent(p.body)}"><button class="sm g">WhatsApp</button></a>` : ''}<button class="sm ghost" data-act="copyP" data-i="${i}">Copy</button></div></td></tr>`).join('')}</tbody></table></div></div>` : ''}
+   <style>${DOCS.CSS}</style><div class="paper"><div class="doc">${lastDoc.body}</div></div>`;
+}
+
+/* 8. Setup */
+let dirF = 'LC';
+function vSetup() {
+  const st = staffOf(dirF);
+  return `${usersCard()}<div class="grid g2"><form class="card" id="setF"><h2>Shift windows for flight allocation <small>by flight STD in UTC · staff duty times are local</small></h2>
+   ${['A', 'B', 'C'].map(s => `<div class="fg"><div class="f"><label for="w${s}0">${SHN[s]} ${s} from</label><input id="w${s}0" inputmode="numeric" value="${esc(hhmm(S.set.win[s][0]))}"></div><div class="f"><label for="w${s}1">to</label><input id="w${s}1" inputmode="numeric" value="${esc(hhmm(S.set.win[s][1]))}"></div></div>`).join('')}
+   <h2 style="margin-top:14px">Email lists</h2>
+   <div class="f"><label for="toLC">Load Control reports to</label><input id="toLC" value="${esc(S.set.to.LC)}" placeholder="addresses separated by commas"></div>
+   <div class="f"><label for="toFIC">FIC report to</label><input id="toFIC" value="${esc(S.set.to.FIC)}"></div>
+   <div class="f"><label for="toALL">OT and attendance to</label><input id="toALL" value="${esc(S.set.to.ALL)}"></div>
+   <button class="p">Save settings</button></form>
+  <div class="card"><h2>How data flows</h2><div class="al"><span class="dot g"></span><div><b>Monthly:</b> duty manager uploads each function's roster in Roster &amp; duty (LC roster file; TCC view for FIC OAL and the duty manager reference).</div></div><div class="al"><span class="dot g"></span><div><b>Each shift:</b> every LC and FIC supervisor works through My shift: take over, team, delays (each function fills its own part), events, OT and attendance, devices and vehicles, hand over.</div></div><div class="al"><span class="dot g"></span><div><b>Each shift:</b> LC supervisor completes one shift audit and the shift log.</div></div><div class="al"><span class="dot g"></span><div><b>End of day:</b> exports are built from the same records, so nothing is typed twice.</div></div></div></div>
+  <div class="card" style="margin-top:16px"><h2>Staff directory <small>email, licences, short name</small><span class="r"><div class="tabs" style="margin:0">${FL.map(f => `<button class="sm" data-act="dirF" data-f="${f}" aria-pressed="${dirF === f}">${f}</button>`).join('')}</div></span></h2>
+  <p class="mut sm" style="margin:0 0 8px">Licence checks in allocation now come from the LC training record (LC training tab). The licences column here is only a free-text note.</p>
+  ${st.length ? `<div class="scroll" style="max-height:60vh"><table class="stack"><thead><tr><th>Name</th><th>PRN</th><th>Short name</th><th>Email</th><th>Mobile</th><th>Licences</th></tr></thead><tbody>${st.map(s => { const d = S.dir[s.id] || {}; return `<tr><td>${esc(s.name)}<div class="mut sm">${esc(s.group || s.team || '')}</div></td><td>${esc(s.id)}</td><td><input id="ds-${esc(s.id)}" data-act="dir" data-id="${esc(s.id)}" data-f="short" value="${esc(d.short || '')}" placeholder="${esc(sn(s.id))}" style="min-height:36px"></td><td><input id="de-${esc(s.id)}" data-act="dir" data-id="${esc(s.id)}" data-f="email" type="email" value="${esc(d.email || '')}" placeholder="${esc(s.id)}@saudiags.com" style="min-height:36px"></td><td><input id="dm-${esc(s.id)}" data-act="dir" data-id="${esc(s.id)}" data-f="mobile" type="tel" value="${esc(d.mobile || '')}" placeholder="+9665…" style="min-height:36px;width:150px"></td><td><input id="dl-${esc(s.id)}" data-act="dir" data-id="${esc(s.id)}" data-f="lic" value="${esc(d.lic || '')}" style="min-height:36px"></td></tr>`; }).join('')}</tbody></table></div>` : noRoster(dirF)}</div>`;
+}
+
+/* readable Excel: column widths from content, filter on the header row */
+function niceSheet(X, rows) {
+  const ws = X.utils.aoa_to_sheet(rows); const n = Math.max(...rows.map(r => r.length));
+  ws['!cols'] = Array.from({ length: n }, (_, i) => ({ wch: Math.min(60, Math.max(8, ...rows.map(r => String(r[i] == null ? '' : r[i]).split('\n').reduce((m, l) => Math.max(m, l.length), 0) + 2))) }));
+  if (rows.length > 1) ws['!autofilter'] = { ref: X.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: rows.length - 1, c: n - 1 } }) };
+  return ws;
+}
+/* web mail: Outlook on the web compose link (works in the browser, no Outlook app needed) */
+const owa = (to, subject, body) => `https://outlook.office.com/mail/deeplink/compose?to=${encodeURIComponent(to || '')}&subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+/* ---------- dialogs ---------- */
+function openDlg(inner, onSave) {
+  const d = $('#dlg'); d.innerHTML = `<form method="dialog">${inner}</form>`;
+  const fm = d.querySelector('form');
+  fm.addEventListener('submit', async ev => { if (ev.submitter && ev.submitter.value === 'x') return; ev.preventDefault(); try { await onSave(); d.close(); } catch (e) { toast('Not saved: ' + (e.message || e)); } });
+  const c = d.querySelector('#dCancel'); if (c) c.onclick = () => d.close();
+  d.showModal();
+}
+function formDlg(title, fields, onSave) {
+  openDlg(`<h3 style="margin:0">${esc(title)}</h3><div class="fg">${fields.map(f => `<div class="f"><label for="x-${f[0]}">${esc(f[1])}</label><input id="x-${f[0]}" ${f[2] ? 'required' : ''} value="${esc(f[3] || '')}"></div>`).join('')}</div><div class="row" style="justify-content:flex-end"><button type="button" class="ghost" id="dCancel">Cancel</button><button class="p">Add</button></div>`,
+    () => onSave(Object.fromEntries(fields.map(f => [f[0], $('#x-' + f[0]).value.trim()]))));
+}
+
+/* ---------- xlsx ---------- */
+let xlsxP;
+const loadXLSX = () => xlsxP = xlsxP || new Promise((res, rej) => { const s = document.createElement('script'); s.src = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js'; s.onload = () => res(window.XLSX); s.onerror = () => rej(new Error('Could not load the Excel reader')); document.head.appendChild(s); });
+async function readSheetFile(file) { const X = await loadXLSX(); const wb = X.read(await file.arrayBuffer(), { cellDates: true }); return { X, wb }; }
+const cellDate = v => v instanceof Date ? `${v.getFullYear()}-${pad(v.getMonth() + 1)}-${pad(v.getDate())}` : null;
+
+function parseRoster(X, wb, func) {
+  // Finds a header row with dates (or day numbers 1..31) and reads PRN, name and the daily codes. Works for the LC roster and the TCC view sheets.
+  let best = null;
+  for (const name of wb.SheetNames) {
+    const rows = X.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: true, defval: null });
+    for (let i = 0; i < Math.min(rows.length, 40); i++) {
+      const r = rows[i] || []; let first = -1, cnt = 0, mon = null;
+      r.forEach((c, j) => { const d = cellDate(c); if (d) { if (first < 0) { first = j; mon = d.slice(0, 7); } cnt++; } });
+      if (cnt < 20) { const nums = r.map((c, j) => c === 1 ? j : -1).filter(j => j >= 0); if (nums.length && r[nums[0] + 27] === 28) { first = nums[0]; cnt = 28; } }
+      if (cnt >= 20) {
+        const staff = [];
+        for (const row of rows.slice(i + 1)) {
+          if (!row) continue; const idj = row.findIndex((c, j) => j < first && /^1\d{7}$/.test(String(c || '').trim()));
+          if (idj < 0) continue; const nm = row.slice(idj + 1, first).find(c => typeof c === 'string' && /[A-Za-z]{2}/.test(c) && !/^(DUTY|TCC_|FIC_)/.test(c));
+          const rest = row.slice(idj + 2, first).filter(c => typeof c === 'string');
+          const codes = Array.from({ length: 31 }, (_, k) => String(row[first + k] == null ? '' : row[first + k]).trim().toUpperCase());
+          if (!codes.some(Boolean)) continue;
+          const group = rest.find(c => /^(TCC|FIC)_/.test(c)) || '';
+          if (func === 'FIC' && group && !/^FIC_OCC(_OAL)?(_SUP)?$/.test(group)) continue;
+          if (func === 'DM' && !/^TCC_DM$/.test(group)) continue;
+          if (EXCL.has(String(row[idj]).trim()) || (func !== 'DM' && exclGroup(group))) continue;
+          const st = { id: String(row[idj]).trim(), name: String(nm || '').replace(/\s+/g, ' ').trim(), group, team: rest.find(c => /TEAM/i.test(c)) || '', loc: rest.find(c => /Terminal|Hajj|North/i.test(c)) || '', codes };
+          st.role = func === 'DM' ? 'DM' : /SUP/.test(group) ? 'SUP' : /OJT/.test(group) ? 'OJT' : '';
+          if (!staff.some(s => s.id === st.id)) staff.push(st);
+        }
+        const fits = func === 'DM' ? /OPS/i.test(name) && !/\(/.test(name) : func === 'FIC' ? /OPS/i.test(name) && !/\(/.test(name) : true;
+        if (staff.length && (!best || (fits && !best.fits) || (fits === best.fits && staff.length > best.staff.length))) best = { staff, sheet: name, month: mon, fits };
+        break;
+      }
+    }
+  }
+  return best;
+}
+function parseTraining(X, wb) {
+  const out = { staff: {}, cols: [], famCols: [], types: {} };
+  const val = v => { const d = cellDate(v); if (d) return d; const t = String(v == null ? '' : v).trim(); return !t || /^nil$/i.test(t) || /^not/i.test(t) ? '' : t; };
+  for (const name of wb.SheetNames) {
+    const lic = /LICEN/i.test(name), fam = /FAMILIAR/i.test(name); if (!lic && !fam) continue;
+    const rows = X.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: true, defval: null });
+    const hi = rows.findIndex(r => r && r.some(c => /^PRN$/i.test(String(c || '').trim()))); if (hi < 0) continue;
+    const H = rows[hi].map(c => String(c == null ? '' : c).trim()); const pj = H.findIndex(c => /^PRN$/i.test(c)), nj = H.findIndex(c => /^NAME$/i.test(c)), dj = H.findIndex(c => /^DG/i.test(c));
+    const air = H.map((c, j) => j > Math.max(pj, nj, dj) && c ? j : -1).filter(j => j >= 0);
+    if (lic) { out.cols = air.map(j => tKey(H[j])); const tr = rows[hi + 1] || []; air.forEach(j => { if (tr[j]) out.types[tKey(H[j])] = String(tr[j]).replace(/\s+/g, ' '); }); }
+    else out.famCols = air.map(j => tKey(H[j]));
+    for (const r of rows.slice(hi + 1)) {
+      const id = String((r || [])[pj] || '').trim(); if (!/^1\d{7}$/.test(id)) continue;
+      const o = out.staff[id] = out.staff[id] || { name: String(r[nj] || '').replace(/\s+/g, ' ').trim(), lic: {}, fam: [] };
+      if (dj >= 0 && val(r[dj]) && (lic || !o.dg)) o.dg = val(r[dj]);
+      air.forEach(j => { const v = val(r[j]), A = tKey(H[j]); if (!v) return; if (lic) o.lic[A] = v; else if (/^OK$/i.test(v) && !o.fam.includes(A)) o.fam.push(A); });
+    }
+  }
+  return out;
+}
+/* Airport DFS export ("FLIGHT SCHEDULE (Operationwise)"): ARRIVAL block on the left, DEPARTURE block on the right, columns not under their headers. Reads departures only. */
+function parseDfsOps(rows) {
+  let arrC = -1, depC = -1;
+  rows.slice(0, 40).forEach(r => (r || []).forEach((v, j) => { const t = String(v || '').replace(/\s+/g, '').toUpperCase(); if (t === 'ARRIVAL' && arrC < 0) arrC = j; if (t === 'DEPARTURE' && depC < 0) depC = j; }));
+  if (arrC < 0 || depC < 0 || depC <= arrC) return null;
+  const mid = (arrC + depC) / 2, out = [], arr = [], seen = new Set(), fdates = [];
+  const isT = v => /^\d{1,2}:\d{2}$/.test(String(v == null ? '' : v).trim()) || (typeof v === 'number' && v > 0 && v < 1) || v instanceof Date;
+  const toT = v => v instanceof Date ? v.getHours() * 100 + v.getMinutes() : typeof v === 'number' ? Math.floor(Math.round(v * 1440) / 60) * 100 + Math.round(v * 1440) % 60 : +String(v).trim().replace(':', '');
+  const side = (r, j0, j1, isArr) => {
+    for (let j = j0; j < Math.min(r.length, j1); j++) {
+      const al = r[j]; if (!(typeof al === 'string' && /^[A-Z0-9]{2}$/.test(al.trim()))) continue;
+      let k = j + 1, no = '';
+      for (; k < Math.min(r.length, j + 6); k++) { const v = String(r[k] == null ? '' : r[k]).trim(); if (v) { if (/^\d{1,4}[A-Z]?$/.test(v)) { no = v; } break; } }
+      if (!no) return null;
+      let tk = -1; for (let m = k + 1; m < Math.min(r.length, k + 22); m++) if (isT(r[m])) { tk = m; break; }
+      if (tk < 0) return null;
+      let place = '', rest = r.slice(tk + 1, tk + 12).map(v => String(v == null ? '' : v).trim()).filter(Boolean);
+      for (const v of rest) if (/^[A-Z]{3}$/.test(v) && v !== 'UMR') { place = v; break; }
+      const um = rest.some(v => /^UMR/i.test(v));
+      const mid2 = r.slice(k + 1, tk).map(v => String(v == null ? '' : v).trim()).filter(Boolean);
+      const reg = mid2.find(v => /^[A-Z0-9-]{4,7}$/.test(v) && /[A-Z]{2}/.test(v) && !/^[A-Z]\d{2}[A-Z0-9]$/.test(v)) || '';
+      const ac = mid2.find(v => /^[A-Z]\d{2}[A-Z0-9]$/.test(v)) || '';
+      const dm = mid2.map(v => v.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/)).find(Boolean); if (dm) fdates.push(`${dm[3]}-${pad(+dm[1])}-${pad(+dm[2])}`);
+      const key = (isArr ? 'A' : 'D') + al.trim() + no + '@' + toT(r[tk]); if (seen.has(key)) return null; seen.add(key);
+      const f = { al: al.trim(), no, std: toT(r[tk]), d: 0, type: um ? 'UMRAH' : 'SKD', reg, ac };
+      if (isArr) { f.arr = 1; f.org = place; } else f.dest = place;
+      return f;
+    }
+    return null;
+  };
+  rows.forEach(r => { if (!r) return; const dp = side(r, Math.ceil(mid), r.length, false); if (dp) out.push(dp); const ar = side(r, 0, Math.ceil(mid), true); if (ar) arr.push(ar); });
+  if (!out.length && !arr.length) return null;
+  const cnt = {}; fdates.forEach(d => cnt[d] = (cnt[d] || 0) + 1); const top = Object.keys(cnt).sort((x, y) => cnt[y] - cnt[x])[0];
+  const res = out.slice(); res.fileDate = top || ''; res.arr = arr; return res;
+}
+function parseDFS(X, wb) {
+  let best = { flights: [] };
+  for (const name of wb.SheetNames) {
+    const out = [];
+    const rows = X.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: true, defval: null });
+    const ops = parseDfsOps(rows); if (ops) { if (ops.length > best.flights.length) best = { flights: ops, arr: ops.arr, sheet: name, fmt: 'ops', fileDate: ops.fileDate }; continue; }
+    // block reader: any (airline, number, time) triples in a row, left block = SKD, right block = UMRAH
+    const blocks = {};
+    rows.forEach(r => { if (!r) return; for (let j = 0; j < r.length - 2; j++) { const al = r[j], no = r[j + 1], t = r[j + 2]; if (typeof al === 'string' && /^[A-Z0-9]{2}$/.test(al.trim()) && /^\d{1,4}[A-Z]?$/.test(String(no || '').trim()) && (typeof t === 'number' || /^\d{1,2}:?\d{2}$/.test(String(t || '').trim()))) { const tt = typeof t === 'number' ? (t < 1 ? Math.round(t * 1440 / 60) * 100 + Math.round(t * 1440) % 60 : t) : +String(t).replace(':', ''); (blocks[j] = blocks[j] || []).push({ al: al.trim(), no: String(no).trim(), std: tt }); j += 2; } } });
+    const keys = Object.keys(blocks).map(Number).sort((a, b) => a - b);
+    if (!keys.length) continue;
+    keys.forEach((k, bi) => { let prev = -1, d = 0; blocks[k].forEach(f => { if (f.std < prev - 600) d = 1; prev = f.std; if (d && f.std >= 500) return; out.push({ ...f, d, type: bi === 0 ? 'SKD' : 'UMRAH' }); }); });
+    if (out.length > best.flights.length) best = { flights: out, sheet: name };
+  }
+  return best;
+}
+
+/* ---------- events ---------- */
+document.addEventListener('click', async ev => {
+  const b = ev.target.closest('[data-act]'); if (!b || b.tagName === 'SELECT' || b.tagName === 'INPUT') return;
+  const a = b.dataset.act, f = S.func;
+  if (a === 'signOut') { logChange('signout', 'session', null, null); signOut(); return; }
+  if (a === 'uPw') { const u = b.dataset.u; if (u === 'admin') pwDlg('admin'); else issuePw(u, { name: b.dataset.n || (S.users[u] || {}).name, func: b.dataset.f || (S.users[u] || {}).func }); return; }
+  if (a === 'uTog') { const u = S.users[b.dataset.u]; const { _id, ...r } = u; await Store.set('users/' + b.dataset.u, { ...r, active: u.active === false }); toast(u.active === false ? 'Enabled' : 'Disabled'); return; }
+  if (a === 'uAdd') { const all = []; FL.forEach(fn => staffOf(fn).forEach(s => all.push([fn + '|' + s.id + '|' + s.name, `${s.name} · ${fn} · ${s.id}`]))); fDlg('Add a supervisor account', [{ k: 'p', label: 'Staff member', type: 'select', req: 1, opts: [['', 'Choose…'], ...all] }], async v => { const [fn, id, n] = v.p.split('|'); await issuePw(id, { name: n, func: fn }); }, { ok: 'Create and show password' }); return; }
+  if (a === 'pwCopy') { try { await navigator.clipboard.writeText($('#pwShow').textContent); toast('Copied'); } catch (e) { toast('Select the password and copy it'); } return; }
+  if (a === 'clogX') { const X = await loadXLSX(); const wb = X.utils.book_new(); const rows = [['When', 'Who', 'Account', 'Action', 'What', 'Record', 'Field', 'Before', 'After']]; (S.clog || []).slice().sort((x, y) => x.ts.localeCompare(y.ts)).forEach(r => { const ch = r.changes && r.changes.length ? r.changes : [{}]; ch.forEach(c => rows.push([r.at, r.user, r.account, r.action, r.what, r.path, c.k || '', c.from || '', c.to || ''])); }); const ws = niceSheet(X, rows); ws['!cols'] = [16, 22, 12, 9, 22, 30, 14, 40, 40].map(w => ({ wch: w })); ws['!autofilter'] = { ref: 'A1:I' + rows.length }; X.utils.book_append_sheet(wb, ws, 'Change log'); save(`Change_log_${month()}.xlsx`, new Blob([X.write(wb, { bookType: 'xlsx', type: 'array' })])); return; }
+  if (a === 'unassign') { const al = structuredClone(allocOf(S.shift)); al.assign[b.dataset.k].splice(+b.dataset.i, 1); saveAlloc(al); render(); }
+  if (a === 'auto') autoAllocate();
+  if (a === 'arrPick' || a === 'xyPick') {
+    const sh = S.shift, arr = a === 'arrPick', L = arr ? shiftArrs(sh) : shiftDeps(sh).filter(x => x.al === 'XY'), al0 = allocOf(sh, 'LC'), cur = new Set(arr ? (al0.arrPick || []) : (al0.xyOut || []));
+    if (!L.length) { toast(arr ? 'No arrivals in the DFS for this shift' : 'No XY departures this shift'); return; }
+    openDlg(`<h3 style="margin:0">${arr ? 'Arrivals to allocate' : 'XY flights to allocate one by one'}</h3><p class="mut sm">${arr ? 'Ticked arrivals appear in the flight list as tasks (STA in UTC). Untick to remove; their allocation is cleared.' : 'All XY departures of this shift are one task, "XY flights". Tick a flight to take it out of the group and allocate it to someone on its own.'}</p>
+      <div class="row" style="gap:6px;margin-bottom:6px"><button type="button" class="sm ghost" onclick="this.closest('form').querySelectorAll('input[name=pk]').forEach(c=>c.checked=true)">Tick all</button><button type="button" class="sm ghost" onclick="this.closest('form').querySelectorAll('input[name=pk]').forEach(c=>c.checked=false)">Untick all</button></div>
+      <div class="scroll" style="max-height:50vh">${L.map(x => `<label style="display:flex;gap:10px;align-items:center;padding:5px 0;border-bottom:1px solid var(--line)"><input type="checkbox" name="pk" value="${esc(fKey(x))}" ${cur.has(fKey(x)) ? 'checked' : ''} style="width:auto;min-height:0"><b>${hhmm(x.std)}${x.d ? ' +1' : ''}</b> ${esc(x.al + x.no)} <span class="mut sm">${esc([arr ? 'from ' + (x.org || '?') : x.dest, x.reg, x.ac].filter(Boolean).join(' · '))}</span></label>`).join('')}</div>
+      <div class="row" style="justify-content:flex-end;margin-top:10px"><button type="button" class="ghost" id="dCancel">Cancel</button><button class="p">Save</button></div>`,
+      async () => { const ks = [...$('#dlg').querySelectorAll('input[name=pk]:checked')].map(c => c.value); const al = structuredClone(allocOf(sh, 'LC'));
+        if (arr) { (al.arrPick || []).filter(k => !ks.includes(k)).forEach(k => { delete al.assign[k]; }); al.arrPick = ks; }
+        else { const was = al.xyOut || []; al.xyOut = ks; was.filter(k => !ks.includes(k)).forEach(k => { delete al.assign[k]; }); }
+        saveAlloc(al); render(); toast(arr ? `${ks.length} arrival(s) in the task list` : `${ks.length} XY flight(s) allocated on their own`); });
+    return;
+  }
+  if (a === 'copyY') copyYesterday();
+  if (a === 'iss') { issueDlg(b.dataset.k); return; }
+  if (a === 'lead') { leadDlg(); return; }
+  if (a === 'chipM') { chipDlg(b.dataset.k, b.dataset.i); return; }
+  if (a === 'lineM') { lineDlg(b.dataset.id); return; }
+  if (a === 'spread') { lineDlg(b.dataset.id, true); return; }
+  if (a === 'issE') { const x = (S.issues || []).find(z => z._id === b.dataset.id); if (x) issueDlg(x.k, x._id); return; }
+  if (a === 'kpiTab') { kpiTab = b.dataset.k; render(); return; }
+  if (a === 'kpiR') { loadRange(true); return; }
+  if (a === 'kpiPer') { kpiP.type = b.dataset.k; render(); return; }
+  if (a === 'kpiFn') { kpiFn = b.dataset.k; render(); return; }
+  if (a === 'kpiX') { kpiExport(); return; }
+  if (a === 'kpiWho') { kpiWhoDlg(b.dataset.id); return; }
+  if (a === 'clear') { const al = structuredClone(allocOf(S.shift)); al.assign = {}; saveAlloc(al); render(); }
+  if (a === 'cell') cellDialog(b.dataset.id, b.dataset.d);
+  if (a === 'otApprove') { const o = S.ot.find(x => x._id === b.dataset.id); const { _id, ...rest } = o; await Store.set('ot/' + _id, { ...rest, status: o.status === 'Approved' ? 'Pending' : 'Approved' }); }
+  if (a === 'otDel') await Store.del('ot/' + b.dataset.id);
+  if (a === 'jump') { ev.preventDefault(); const el = document.getElementById('st-' + b.dataset.k); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+  if (a === 'meSet') meDlg();
+  if (a === 'dly') delayDlg(b.dataset.id);
+  if (a === 'addOT') otDlg();
+  if (a === 'keepPrev') keepPrevDlg();
+  if (a === 'addAtt') attDlg();
+  if (a === 'takeover') { const L = logOf(); L.takeover = { by: me() || supOf(S.shift, S.func) || '-', at: nowStamp() }; const al = allocOf(S.shift); if (!al.sup && me() && staffOf(f).some(s => s.name === me())) { const n = structuredClone(al); n.sup = me(); saveAlloc(n); } if (!me()) meDlg(); await saveLog(L); toast('Take-over recorded'); }
+  if (a === 'addEv') fDlg('Shift event · ' + FUNCS[f].name, [{ k: 't', label: 'What happened', req: 1, type: 'textarea', ph: 'e.g. JED APT HOLD 0702Z, affected flights …' }, byField()], async v => { setMe(v.by); const L = logOf(); L.events = [...(L.events || []), { t: v.t, by: v.by, at: nowStamp() }]; await saveLog(L); }, { ok: 'Add event' });
+  if (a === 'opsNormal') { const L = logOf(); L.events = [...(L.events || []), { t: 'All ops normal', by: me() || '-', at: nowStamp() }]; await saveLog(L); }
+  if (a === 'evDel') { const L = logOf(); L.events = (L.events || []).filter((_, i) => i !== +b.dataset.i); await saveLog(L); }
+  if (a === 'eqAdd') fDlg('Device or vehicle', [{ k: 'item', label: 'Item', req: 1, ph: 'e.g. HZR-3790 supervisor car, radio C7 office' }, { k: 'status', label: 'Status', type: 'select', opts: ['OK', 'U/S', 'Missing', 'Damaged', 'With maintenance'] }, { k: 'remarks', label: 'Remarks' }], async v => { const L = logOf(); L.equip = [...equipOf().map(({ carried, ...e }) => e), v]; L.equipChk = null; await saveLog(L); }, { ok: 'Add item' });
+  if (a === 'eqDel') { const L = logOf(); L.equip = equipOf().map(({ carried, ...e }) => e).filter((_, i) => i !== +b.dataset.i); await saveLog(L); }
+  if (a === 'eqChk') { const L = logOf(); L.equip = equipOf().map(({ carried, ...e }) => e); L.equipChk = { by: me() || '-', at: nowStamp() }; await saveLog(L); toast('Devices and vehicles confirmed'); }
+  if (a === 'handover') { const L = logOf(); const n = $('#hoN'), p = $('#hoP'); if (n) L.notes = n.value; if (p) L.pending = p.value; L.handover = { done: true, by: me() || '-', at: nowStamp() }; await saveLog(L); toast('Handed over'); }
+  if (a === 'hoUndo') { const L = logOf(); L.handover = null; await saveLog(L); }
+  if (a === 'attDel') await Store.del('att/' + b.dataset.id);
+  if (a === 'au') { const k = b.dataset.k; auditDraft.items[k] = { ...(auditDraft.items[k] || {}), r: b.dataset.r }; keepAuditFields(); render(); }
+  if (a === 'exSel') { exSel = b.dataset.k; render(); }
+  if (a === 'rMode') { rMode = b.dataset.m; render(); }
+  if (a === 'tAir') { tAir = b.dataset.k === tAir ? '' : b.dataset.k; render(); }
+  if (a === 'exShift') { exShift = b.dataset.s; render(); }
+  if (a === 'dirF') { dirF = b.dataset.f; render(); }
+  if (a === 'shareImg') {
+    toast('Making the picture…');
+    try {
+      const h2c = await (window.html2canvas ? Promise.resolve(window.html2canvas) : new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js'; sc.onload = () => res(window.html2canvas); sc.onerror = () => rej(new Error('Could not load the picture maker')); document.head.appendChild(sc); }));
+      const el = document.querySelector('.paper .doc'); const cv = await h2c(el, { scale: 2, backgroundColor: '#ffffff', useCORS: true });
+      const blob = await new Promise(r => cv.toBlob(r, 'image/png')); const name = lastDoc.file + '.png';
+      const file = new File([blob], name, { type: 'image/png' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: lastDoc.title }); return; } catch (e) { if (e.name === 'AbortError') return; } }
+      save(name, blob); toast('Picture saved: post it in the shift WhatsApp group or attach it to the email');
+    } catch (e) { toast('Picture failed: ' + (e.message || e)); }
+    return;
+  }
+  if (a === 'dlHtml') save(lastDoc.file + '.html', DOCS.wrap(lastDoc.title, lastDoc.body.replace(/^/, ''), BRAND.logoColor));
+  if (a === 'dlXlsx') { const X = await loadXLSX(); const wb = X.utils.book_new(); lastDoc.sheets.forEach(s => X.utils.book_append_sheet(wb, niceSheet(X, s.rows), s.name.slice(0, 31))); save(lastDoc.file + '.xlsx', new Blob([X.write(wb, { type: 'array', bookType: 'xlsx' })])); }
+  if (a === 'copyTxt') copy(lastDoc.text);
+  if (a === 'copyP') { const p = lastDoc.personal[+b.dataset.i]; copy(`To: ${p.email}\nSubject: ${p.subject}\n\n${p.body}`); }
+  if (a === 'rExport') { const X = await loadXLSX(), m = month(), days = new Date(+m.slice(0, 4), +m.slice(5), 0).getDate(); const rows = [['PRN', 'Name', 'Group', ...Array.from({ length: days }, (_, i) => i + 1)], ...staffOf(f).map(s => [s.id, s.name, s.group || s.team || '', ...Array.from({ length: days }, (_, i) => codeFor(f, s, `${m}-${pad(i + 1)}`))])]; const wb = X.utils.book_new(); X.utils.book_append_sheet(wb, niceSheet(X, rows), f + ' ' + m); save(`${f}_Roster_${m}_with_changes.xlsx`, new Blob([X.write(wb, { type: 'array', bookType: 'xlsx' })])); }
+  if (a === 'mExport') { const X = await loadXLSX(); const wb = X.utils.book_new(); X.utils.book_append_sheet(wb, niceSheet(X, [['Date', 'Name', 'PRN', 'Function', 'Duty', 'Flight', 'Reason', 'From', 'To', 'Minutes', 'Supervisor', 'Status'], ...(S.monthOT || []).sort((x, y) => x.date.localeCompare(y.date)).map(o => [o.date, o.name, o.prn, o.func, o.duty, o.flight, o.reason, o.from, o.to, +o.mins, o.sup, o.status])]), 'Overtime'); X.utils.book_append_sheet(wb, niceSheet(X, [['Date', 'PRN', 'Name', 'Function', 'Shift', 'Status', 'Remarks', 'Reported by'], ...(S.monthAtt || []).sort((x, y) => x.date.localeCompare(y.date)).map(a => [a.date, a.prn, a.name, a.func, a.duty, a.status, a.remarks, a.by])]), 'Attendance'); save(`OT_Attendance_LC_FIC_${month()}.xlsx`, new Blob([X.write(wb, { type: 'array', bookType: 'xlsx' })])); }
+  if (a === 'addFlt') formDlg('Add flight to DFS', [['al', 'Airline code', 1], ['no', 'Number', 1], ['std', 'STD (HHMM, UTC)', 1], ['type', 'Type (SKD / UMRAH)', 1, 'SKD'], ['dest', 'Destination']], async v => { const d = structuredClone(S.dfs || { date: S.date, flights: [] }); d.flights.push({ al: v.al.toUpperCase(), no: v.no, std: +v.std.replace(':', ''), d: 0, type: /UM/i.test(v.type) ? 'UMRAH' : 'SKD', dest: v.dest.toUpperCase() }); await Store.set('dfs/' + S.date, { ...d, at: nowStamp() }); });
+  if (a === 'delFlt') { const d = structuredClone(S.dfs); d.flights = d.flights.filter(x => fKey(x) !== b.dataset.k); await Store.set('dfs/' + S.date, d); }
+});
+function keepAuditFields() { const g = id => ($('#' + id) || {}).value; if ($('#auS')) { auditDraft.staffId = g('auS'); auditDraft.flight = g('auFl'); auditDraft.action = g('auA'); auditDraft.sup = g('auSup'); } }
+let textT;
+document.addEventListener('change', async ev => {
+  const t = ev.target, a = t.dataset.act;
+  if (t.id === 'cDate') { if (!t.value) return; S.date = t.value; S.alloc = {}; S.dfs = S.fic = S.lcrep = null; S.ot = S.att = S.audits = S.delays = []; S.logs = {}; t.blur(); subscribe(); render(); return; }
+  if (t.id === 'kpiFrom' || t.id === 'kpiTo') { kpiP[t.id === 'kpiFrom' ? 'from' : 'to'] = t.value; t.blur(); render(); return; }
+  if (t.id === 'cFunc') { S.func = t.value; savePrefs(); t.blur(); render(); return; }
+  if (t.id === 'rg') { rg = t.value; t.blur(); render(); return; }
+  if (t.id === 'auS') { keepAuditFields(); t.blur(); render(); return; }
+  if (a === 'assign' && t.value) { const al = structuredClone(allocOf(S.shift)); const k = t.dataset.k; al.assign[k] = al.assign[k] || []; if (!al.assign[k].some(x => x.id === t.value)) al.assign[k].push({ id: t.value, role: pendRole[k] || '' }); delete pendRole[k]; t.blur(); saveAlloc(al); render(); }
+  if (a === 'pracD') { const k = t.dataset.k, [, id, al] = k.match(/-(1\d{7})-([A-Z0-9]+)$/) || [], cur = S.prac[k] || { kind: 'prac', period: k.split('-' + id)[0], id, al }; const { _id, ...n } = { ...cur, [t.dataset.f]: t.value, by: me(), at: nowStamp() }; S.prac[k] = { ...n, _id: k }; await Store.set('prac/' + k, n); toast('Saved'); t.blur(); render(); return; }
+  if (a === 'fst') { const k = t.dataset.k, v = t.value; t.blur();
+    const setF = () => { const al = structuredClone(allocOf(S.shift)); al.fst = al.fst || {}; if (v) al.fst[k] = v; else delete al.fst[k]; saveAlloc(al); };
+    const dfsSet = async etd => { if (!S.dfs) return; const d = structuredClone(S.dfs); const fl = d.flights.find(x => fKey(x) === k); if (!fl) return; if (etd == null) delete fl.etd; else fl.etd = etd; const { _id, ...r } = d; await Store.set('dfs/' + S.date, { ...r, at: nowStamp() }); };
+    if (v === 'DLY') { const cur = ((S.dfs && S.dfs.flights) || []).find(x => fKey(x) === k);
+      fDlg('Delayed flight · ' + (cur ? fName(cur) : k), [{ k: 'etd', label: 'New ETD (HHMM, UTC)', req: 1, ph: 'e.g. 1630', val: cur && cur.etd != null ? hhmm(cur.etd) : '' }], async w => { const e = +String(w.etd).replace(':', ''); if (!/^\d{3,4}$/.test(String(w.etd).replace(':', '')) || e % 100 > 59 || e > 2359) throw new Error('Write the time as HHMM, e.g. 1630'); setF(); await dfsSet(e); toast('Delay saved. If the new ETD falls in the next shift, the flight also shows there.'); render(); }, { ok: 'Save delay', pre: '<p class="mut sm" style="margin:0">Log the delay code and reason with "Add delay" on My shift as usual.</p>' });
+      render(); return; }
+    setF(); if (v !== 'DLY') { const cur = ((S.dfs && S.dfs.flights) || []).find(x => fKey(x) === k); if (cur && cur.etd != null && !v) await dfsSet(null); } render(); return; }
+  if (a === 'role') { const k = t.dataset.k, al = structuredClone(allocOf(S.shift)); const as = al.assign[k] || []; const last = as[as.length - 1];
+    if (last && !last.role) { last.role = t.value; delete pendRole[k]; saveAlloc(al); toast(`${sn(last.id)} set as ${t.value || 'normal'}`); } else { if (t.value) pendRole[k] = t.value; else delete pendRole[k]; toast(t.value ? `Now pick the staff for ${t.value}` : 'Role cleared'); } t.blur(); render(); }
+  if (a === 'duty') { const al = structuredClone(allocOf(S.shift)); al.duty = al.duty || {}; if (t.value) al.duty[t.dataset.id] = t.value; else delete al.duty[t.dataset.id]; if (t.value === 'Supervisor') al.sup = (staffOf(S.func).find(s => s.id === t.dataset.id) || {}).name || al.sup; t.blur(); saveAlloc(al); render(); }
+  if (a === 'sup') { const al = structuredClone(allocOf(S.shift)); al.sup = t.value; t.blur(); saveAlloc(al); render(); }
+  if (a === 'extra' && t.value) { const al = structuredClone(allocOf(S.shift)); al.extra = [...new Set([...(al.extra || []), t.value])]; t.blur(); saveAlloc(al); render(); toast('Added. Log the overtime in Overtime & attendance.'); }
+  if (a === 'note' || a === 'text') { const al = structuredClone(allocOf(S.shift)); if (a === 'note') { al.note = al.note || {}; al.note[t.dataset.id] = t.value; } else al[t.dataset.f] = t.value; saveAlloc(al); }
+  if (a === 'attSet') { t.blur(); await attGate(t.dataset.id, t.value); return; }
+  if (a === 'eqStat' || a === 'eqRem') { const L = logOf(); const eq = equipOf().map(({ carried, ...e }) => e); eq[+t.dataset.i][a === 'eqStat' ? 'status' : 'remarks'] = t.value; L.equip = eq; L.equipChk = null; t.blur(); await saveLog(L); return; }
+  if (a === 'logf') { const L = logOf(); L[t.dataset.f] = t.value; await saveLog(L); toast('Saved'); return; }
+  if (a === 'ficOld') { const d = structuredClone(S.fic || { shifts: {}, delays: [], repos: [] }); d.date = S.date; d.shifts[t.dataset.s] = { ...(d.shifts[t.dataset.s] || {}), [t.dataset.f]: t.value }; S.fic = d; await Store.set('fic/' + S.date, d); toast('FIC log saved'); }
+  if (a === 'dir') { const cur = S.dir[t.dataset.id] || { id: t.dataset.id, kind: 'staff' }; const n = { ...cur, [t.dataset.f]: t.value.trim() }; S.dir[t.dataset.id] = n; await Store.set('dir/' + t.dataset.id, n); buildShort(); toast('Saved'); }
+  if (a === 'aun') { auditDraft.items[t.dataset.k] = { ...(auditDraft.items[t.dataset.k] || {}), n: t.value }; }
+  if (t.id === 'trnFile' && t.files[0]) {
+    try { const { X, wb } = await readSheetFile(t.files[0]); const r = parseTraining(X, wb); const n = Object.keys(r.staff).length; if (!n) throw new Error('No LICENSE RECORD / STAFF FAMILIARITY rows with PRN found');
+      openDlg(`<h3 style="margin:0">Replace the LC training record?</h3><p>${n} staff found: licences for ${esc(r.cols.join(', '))}; familiarity for ${r.famCols.length} airlines.</p><div class="row" style="justify-content:flex-end"><button type="button" class="ghost" id="dCancel">Cancel</button><button class="p">Load record</button></div>`,
+        async () => { await Store.set('training/lc', { ...r, file: t.files[0].name, at: nowStamp() }); toast('Training record loaded'); });
+    } catch (e) { toast(e.message); } t.value = '';
+  }
+  if ((t.id === 'rFile' || t.id === 'dmFile') && t.files[0]) {
+    const RF = t.id === 'dmFile' ? 'DM' : S.func, RN = RF === 'DM' ? 'duty manager' : FUNCS[RF].name;
+    try { const { X, wb } = await readSheetFile(t.files[0]); const r = parseRoster(X, wb, RF); if (!r) throw new Error('No staff rows with PRN and daily codes found');
+      const m = r.month || month();
+      openDlg(`<h3 style="margin:0">Load ${esc(RN)} roster?</h3><p>${r.staff.length} staff found on sheet <b>${esc(r.sheet)}</b> for <b>${esc(m)}</b>. This replaces the current ${esc(RN)} roster for that month. Duty changes already logged stay on top of it.</p><p class="mut sm">First rows: ${r.staff.slice(0, 4).map(s => esc(s.name) + ' ' + esc(s.codes.slice(0, 5).join(' '))).join(' · ')}</p><div class="row" style="justify-content:flex-end"><button type="button" class="ghost" id="dCancel">Cancel</button><button class="p">Load roster</button></div>`,
+        async () => { const old = Object.keys(S.rmeta).length; for (let p = 0, i = 0; i < r.staff.length || p === 0; i += 60, p++) await Store.set(`roster/${m}-${RF}-${p}`, { month: m, func: RF, part: p, staff: r.staff.slice(i, i + 60), file: t.files[0].name, at: nowStamp() }); for (let p = Math.ceil(r.staff.length / 60); p < 8; p++) await Store.del(`roster/${m}-${RF}-${p}`); toast('Roster loaded'); });
+    } catch (e) { toast(e.message); } t.value = '';
+  }
+  if (t.id === 'dfsFile' && t.files[0]) {
+    try { const { X, wb } = await readSheetFile(t.files[0]); const r = parseDFS(X, wb); if (!r.flights.length) throw new Error('No departures found in this file. Use the airport DFS export (FLIGHT SCHEDULE Operationwise) saved as .xlsx, or a sheet with airline, flight number and STD columns. See "How to upload" on this page.');
+      openDlg(`<h3 style="margin:0">Load DFS for ${esc(dLabel(S.date))}?</h3>${r.fileDate && r.fileDate !== S.date ? `<p class="warnt"><b>Check the date:</b> this file is for ${esc(dLabel(r.fileDate))}, but you are loading it into ${esc(dLabel(S.date))}. Cancel and change the date at the top if this is wrong.</p>` : ''}<p>${r.flights.length} departures found (${r.flights.filter(f => f.type === 'UMRAH').length} Umrah)${r.arr && r.arr.length ? ` and ${r.arr.length} arrivals` : ''}.${r.fmt === 'ops' ? ' Read from the airport DFS export.' : ''} This replaces the DFS for this date. Allocations on flights that are still in the list are kept.</p><div class="f"><label for="dfsBy">Uploaded by</label><input id="dfsBy" required value="${esc(localStorage.getItem('sgs-me') || '')}"></div><div class="row" style="justify-content:flex-end"><button type="button" class="ghost" id="dCancel">Cancel</button><button class="p">Load DFS</button></div>`,
+        async () => { await Store.set('dfs/' + S.date, { date: S.date, flights: r.flights, arr: r.arr || [], file: t.files[0].name, by: $('#dfsBy').value.trim(), at: nowStamp() }); toast('DFS loaded'); });
+    } catch (e) { toast(e.message); } t.value = '';
+  }
+});
+document.addEventListener('input', ev => { const t = ev.target; if (t.id === 'lu') { const w = $('#lwW'); if (w) w.hidden = t.value.trim().toLowerCase() !== 'admin'; return; } if (t.id === 'clogQ') { clogQ = t.value; clearTimeout(textT); textT = setTimeout(() => { const p = t.selectionStart; render(); requestAnimationFrame(() => { const q = $('#clogQ'); if (q) { q.focus(); q.setSelectionRange(p, p); } }); }, 350); return; } if (t.id === 'tq') { tq = t.value; clearTimeout(textT); textT = setTimeout(() => { focusId = 'tq'; t.blur(); render(); }, 350); } if (t.id === 'rq') { rq = t.value; clearTimeout(textT); textT = setTimeout(() => { focusId = 'rq'; t.blur(); render(); }, 350); } });
+document.addEventListener('submit', async ev => {
+  const fm = ev.target;
+  if (fm.id === 'admF') { ev.preventDefault(); const p1 = $('#ap1').value, p2 = $('#ap2').value; if (p1 !== p2) return toast('The two passwords differ'); if (S.users.admin) return toast('Admin already exists'); await setPassword('admin', { role: 'admin', name: 'Admin' }, p1); toast('Admin account created. Sign in now.'); return; }
+  if (fm.id === 'myPwF') { ev.preventDefault(); try { await saveMyPw(); } catch (e) { toast(e.message || e); } return; }
+  if (fm.id === 'logF') { ev.preventDefault(); try { await signIn($('#lu').value, $('#lp').value, $('#lw').value); } catch (e) { toast(e.message); } return; }
+  if (fm.id === 'kpiF') { ev.preventDefault(); const w = {}, prac = []; fm.querySelectorAll('.kw').forEach(i => { if (i.value !== '' && +i.value !== 1) w[i.dataset.al] = +i.value; }); const pf = {}; fm.querySelectorAll('.kp').forEach(i => { if (i.value) pf[i.dataset.al] = i.value; });
+    try { await Store.set('settings/kpi', { w, prac: [], pf, pracPts: +$('#kpP').value || 0, pen: Object.fromEntries([...Object.keys(ISS), 'pracLate'].map(k => [k, +$('#kpn-' + k).value || 0])) }); toast('Weights saved'); } catch (e) { toast('Not saved: ' + (e.message || e)); } return; }
+  if (!['auF', 'setF'].includes(fm.id)) return; ev.preventDefault();
+  const f = S.func, g = id => $('#' + id).value.trim();
+  try {
+    if (fm.id === 'auF') { keepAuditFields(); const st = staffOf('LC').find(s => s.id === auditDraft.staffId); localStorage.setItem('sgs-me', auditDraft.sup);
+      await Store.set('audit/' + uid(), { date: S.date, month: month(), shift: S.shift, sup: auditDraft.sup, staffId: st.id, name: st.name, prn: st.id, flight: auditDraft.flight.toUpperCase(), items: auditDraft.items, action: auditDraft.action, at: nowStamp() }); Object.assign(auditDraft, { items: {}, staffId: '', flight: '', action: '' }); toast('Audit saved'); location.hash = 'shift'; }
+    if (fm.id === 'setF') { const n = v => +String(v).replace(':', '') || 0; await Store.set('settings/main', { win: Object.fromEntries(['A', 'B', 'C'].map(s => [s, [n(g('w' + s + '0')), n(g('w' + s + '1'))]])), to: { LC: g('toLC'), FIC: g('toFIC'), ALL: g('toALL') } }); toast('Settings saved'); }
+    document.activeElement && document.activeElement.blur(); render();
+  } catch (e) { toast('Not saved: ' + (e.message || e)); }
+});
+document.addEventListener('focusout', () => setTimeout(() => { if (!document.activeElement || !$('#main').contains(document.activeElement) || !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) render(); }, 50));
+$('#cShift').addEventListener('click', ev => { const b = ev.target.closest('button'); if (!b) return; S.shift = b.dataset.s; exShift = null; savePrefs(); render(); });
+
+let dl = null;
+async function save(filename, data) {
+  if (!dl) { toast('Downloads are not available in this view'); return; }
+  try { await dl.save({ filename, data }); toast('Saved ' + filename); } catch (e) { if (e && e.code !== 'declined') toast('Could not save: ' + (e.message || e.code)); }
+}
+async function copy(t) { try { await navigator.clipboard.writeText(t); toast('Copied, paste it into your email'); } catch (e) { toast('Copy was blocked here'); } }
+
+/* ---------- Staff logins: my flights log, allocation receipt, requests, occurrence reports ----------
+   Collections (all carry date + month):
+   flog/{date}-{prn}-{flight key}  one per agent per flight: loadsheet time, edition, LMCs, MVT time, problem + note
+   ack/{date}-{func}-{shift}-{prn} allocation received
+   req/{id}                        OT / excuse / swap / 1-day vacation requests, approved or rejected by a supervisor
+   occ/{id}                        occurrence report under a flight or task, reviewed by a supervisor */
+const isStaff = () => !!(SESSION && SESSION.role === 'staff');
+const P2 = () => !!(S.phase && S.phase.staff);
+const PROB = { '': 'No problem', pax: 'Late or wrong pax / bag figures', fuel: 'Late or changed fuel figures', cargo: 'Late cargo / mail figures', lmc: 'Last-minute changes from the airline', sys: 'System down or slow', comm: 'Airline / station communication', crew: 'Crew request or change', other: 'Other' };
+const OCC = { figures: 'Wrong or late figures from the airline', system: 'System or equipment problem', safety: 'Safety / near-miss', complaint: 'Complaint (airline, crew or staff)', delay: 'Delay risk', other: 'Other' };
+const REQ = { OT: 'Overtime', 'EXCUSE IN': 'Excuse in (late arrival)', 'EXCUSE OUT': 'Excuse out (leave early)', SWAP: 'Shift swap', VAC: 'Vacation, 1 day' };
+const RSTAT = { Pending: 'am', Approved: 'g', Rejected: 'bad' };
+const safeK = s => String(s).replace(/[^A-Za-z0-9-]/g, '_');
+S.flog = []; S.ack = []; S.occ = []; S.reqP = []; S.reqMine = []; S.reqMonth = [];
+
+/* data */
+const _subscribe0 = subscribe;
+subscribe = function () {
+  _subscribe0();
+  const m = month();
+  Store.watchQuery('flog', 'date', S.date, d => { S.flog = d; render(); });
+  Store.watchQuery('ack', 'date', S.date, d => { S.ack = d; render(); });
+  Store.watchQuery('occ', 'month', m, d => { S.occ = d; render(); });
+  Store.watchQuery('req', 'status', 'Pending', d => { S.reqP = d; render(); });
+  Store.watchQuery('req', 'month', m, d => { S.reqMonth = d; render(); });
+  Store.watchQuery('pwreq', 'kind', 'pwreq', d => { S.pwreq = d; render(); });
+  Store.watchDoc('settings/phase', d => { S.phase = d || {}; render(); });
+  S._reqW = false;
+};
+function watchMine() { if (S._reqW || !isStaff()) return; S._reqW = true; Store.watchQuery('req', 'staffId', SESSION.prn, d => { S.reqMine = d; render(); }); }
+
+/* what one agent has on a date: per shift, the flights and duty from the saved allocation */
+function myDay(prn, func = 'LC') {
+  const out = [];
+  for (const sh of SH_ORDER) {
+    const al = S.alloc[func + sh]; if (!al) continue;
+    const dfs = shiftFlights(sh), fl = [];
+    Object.entries(al.assign || {}).forEach(([k, as]) => {
+      const a = (as || []).find(x => x.id === prn); if (!a) return;
+      const x = dfs.find(f => fKey(f) === k), m = k.match(/^([A-Z0-9]{2})([A-Z0-9]+)-(\d+)/);
+      fl.push({ k, flt: x ? fName(x) : (m ? m[1] + m[2] : k), std: x ? x.std : (m ? +m[3] : 0), d: x ? x.d : k.includes('+'), role: a.role || '', fst: (al.fst || {})[k] || '', x });
+    });
+    fl.sort((a, b) => (a.d || 0) - (b.d || 0) || a.std - b.std);
+    const duty = (al.duty || {})[prn] || '';
+    if (fl.length || duty || al.sup === (BYPRN(prn) || {}).name) out.push({ sh, al, fl, duty, sup: al.sup });
+  }
+  return out;
+}
+const BYPRN = prn => { for (const f of FL) { const s = staffOf(f).find(x => x.id === prn); if (s) return s; } return null; };
+const flogOf = (prn, k) => S.flog.find(l => l.staffId === prn && l.fkey === k);
+const ackOf = (prn, sh, f = 'LC') => S.ack.find(a => a.staffId === prn && a.shift === sh && a.func === f);
+const mins = t => { const m = String(t || '').match(/^(\d{1,2}):?(\d{2})$/); return m ? +m[1] * 60 + +m[2] : null; };
+const stdMin = std => Math.floor(std / 100) * 60 + std % 100;
+
+/* staff page */
+function vMe() {
+  watchMine();
+  const prn = SESSION.prn, func = SESSION.func || 'LC', st = BYPRN(prn), code = st ? codeFor(func, st, S.date) : '';
+  const days = myDay(prn, func), p2 = P2();
+  const blocks = days.map(({ sh, fl, duty, sup }) => {
+    const ak = ackOf(prn, sh, func);
+    const rows = fl.map(f => { const l = flogOf(prn, f.k), canx = f.fst === 'CANX' || f.fst === 'XXLD';
+      return `<div class="ev" style="align-items:flex-start"><div style="flex:1"><b>${hhmm(f.std)}${f.d ? '<small class="mut"> +1</small>' : ''} · ${esc(f.flt)}</b>${f.role ? ` <span class="tag">${esc(f.role)}</span>` : ''}${f.fst ? ` <span class="tag bad">${esc(f.fst)}</span>` : ''}
+        ${!p2 ? '' : l ? `<div class="sm okline">✓ LS ${esc(l.ls || '-')} · edition ${esc(l.ed || '-')} · LMC ${esc(l.lmc || '0')} · MVT ${esc(l.mvt || '-')}${l.prob ? ` · <b class="w">${esc(PROB[l.prob] || l.prob)}</b>` : ''}${l.note ? ` · ${esc(l.note)}` : ''}</div>` : canx ? '' : '<div class="sm mut">Not logged yet</div>'}
+        ${efMine(f, func)}${occFor(prn, f.flt).map(o => `<div class="sm">⚑ ${esc(OCC[o.type] || o.type)} · <span class="tag ${o.status === 'Open' ? 'am' : 'g'}">${esc(o.status === 'Open' ? 'With supervisor' : 'Reviewed')}</span>${o.act ? ` · ${esc(o.act)}` : ''}</div>`).join('')}</div>
+        <div class="row" style="gap:6px">${canx ? '' : efBtn(f)}${canx || !p2 ? '' : `<button class="sm ${l ? 'ghost' : 'p'}" data-act="stLog" data-k="${esc(f.k)}" data-sh="${sh}" data-flt="${esc(f.flt)}" data-std="${f.std}">${l ? 'Edit' : 'Log flight'}</button>`}${p2 ? `<button class="sm ghost" data-act="stOcc" data-sh="${sh}" data-flt="${esc(f.flt)}" title="Report an occurrence on this flight">⚑ Report</button>` : ''}</div></div>`; }).join('');
+    const dutyRow = duty ? `<div class="ev"><div style="flex:1"><b>Task: ${esc(duty)}</b>${occFor(prn, duty).map(o => `<div class="sm">⚑ ${esc(OCC[o.type] || o.type)} · <span class="tag ${o.status === 'Open' ? 'am' : 'g'}">${esc(o.status === 'Open' ? 'With supervisor' : 'Reviewed')}</span>${o.act ? ` · ${esc(o.act)}` : ''}</div>`).join('')}</div>${p2 ? `<button class="sm ghost" data-act="stOcc" data-sh="${sh}" data-flt="${esc(duty)}">⚑ Report</button>` : ''}</div>` : '';
+    return `<div class="card"><h2>${SHN[sh]} shift ${esc(sh)} <small>${fl.length} flight${fl.length === 1 ? '' : 's'}${sup ? ' · supervisor ' + esc(sup) : ''}</small><span class="r">${ak ? `<span class="okline sm">✓ Received ${esc(ak.at)}</span>` : `<button class="sm p" data-act="stAck" data-sh="${sh}">I have received my allocation</button>`}</span></h2>
+      ${rows || ''}${dutyRow}${!fl.length && !duty ? '<p class="mut">You are supervising this shift.</p>' : ''}
+      <p class="mut sm" style="margin:8px 0 0">Times in UTC, like the flight STDs. Log each flight right after the loadsheet and MVT are out.</p></div>`;
+  }).join('');
+  const mine = (S.reqMine || []).slice().sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, 12);
+  const reqCard = `<div class="card"><h2>My requests<span class="r"><button class="sm p" data-act="stReq">New request</button></span></h2>
+    ${mine.length ? mine.map(r => `<div class="ev"><div><b>${esc(REQ[r.type] || r.type)}</b> · ${esc(fmtD(r.date))}${r.from ? ` ${esc(r.from)}–${esc(r.to || '')}` : ''}${r.withName ? ` · with ${esc(r.withName)}` : ''} <span class="tag ${RSTAT[r.status] || ''}">${esc(r.status)}</span><div class="sm">${esc(r.reason)}</div>${r.decBy ? `<div class="by">${esc(r.status)} by ${esc(r.decBy)} · ${esc(r.decAt || '')}${r.decNote ? ' · ' + esc(r.decNote) : ''}</div>` : ''}</div></div>`).join('') : '<p class="mut">No requests yet. Overtime, excuse in/out, shift swap and 1-day vacation go here; your supervisor approves them.</p>'}</div>`;
+  return `<section class="hero"><div><p>${esc(FUNCS[func].name)} · ${esc(dLabel(S.date))}${code ? ' · roster ' + esc(code) : ''}</p><h1>Hi ${esc(sn(prn) || SESSION.name)}</h1><p class="sm">Your flights and tasks for the day. Change the date at the top to see another day.</p></div></section>
+    ${blocks || `<div class="empty">No allocation for you on ${esc(dLabel(S.date))} yet. When your supervisor saves the shift allocation it appears here.</div>`}
+    ${p2 ? reqCard : ''}`;
+}
+const occFor = (prn, what) => S.occ.filter(o => o.staffId === prn && o.date === S.date && o.flt === what);
+
+/* supervisor: entries from staff for this date / pending requests / open occurrences */
+function staffEntriesCard() {
+  if (isStaff() || !SESSION || !P2()) return '';
+  const f = S.func, sh = S.shift, al = S.alloc[f + sh];
+  if (al && al.imp) return '';
+  const team = al ? [...new Set(Object.values(al.assign || {}).flat().map(a => a.id).concat(Object.keys(al.duty || {})))].filter(id => !isEx(id)) : [];
+  const got = team.filter(id => ackOf(id, sh, f)), miss = team.filter(id => !ackOf(id, sh, f));
+  const nFl = al ? Object.entries(al.assign || {}).filter(([k]) => !/CANX|XXLD/.test((al.fst || {})[k] || '')).reduce((s, [, as]) => s + as.filter(a => a.role !== 'Shadow').length, 0) : 0;
+  const logged = S.flog.filter(l => l.shift === sh && l.func === f), probs = logged.filter(l => l.prob);
+  const occ = S.occ.filter(o => o.status === 'Open' && o.func === f).sort((a, b) => String(a.at).localeCompare(String(b.at)));
+  const req = (S.reqP || []).filter(r => r.func === f).sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  if (!team.length && !occ.length && !req.length && !logged.length) return '';
+  return `<div class="card" id="stEntries"><h2>From your staff <small>${SHN[sh]} ${esc(sh)} · ${esc(dLabel(S.date))}</small></h2>
+    <div class="grid g2" style="margin:0"><div>
+      <p class="sm" style="margin:0 0 6px"><b>Allocation received:</b> ${got.length} of ${team.length}${miss.length ? ` · <span class="warnt">not yet: ${esc(miss.map(sn).join(', '))}</span>` : ''}</p>
+      <p class="sm" style="margin:0 0 6px"><b>Flights logged by agents:</b> ${logged.length} of ${nFl}${probs.length ? ` · <span class="warnt">${probs.length} with a problem</span>` : ''}</p>
+      ${probs.map(l => `<div class="sm">• ${esc(l.flt)} · ${esc(sn(l.staffId))}: ${esc(PROB[l.prob] || l.prob)}${l.note ? ' · ' + esc(l.note) : ''}</div>`).join('')}
+    </div><div>
+      <h3 style="margin:0 0 6px">Occurrences to review <small class="mut">${occ.length}</small></h3>
+      ${occ.length ? occ.map(o => `<div class="ev"><div><b>${esc(o.flt)}</b> · ${esc(fmtD(o.date))} ${esc(o.shift)} · ${esc(o.name)} <span class="tag am">${esc(OCC[o.type] || o.type)}</span><div class="sm">${esc(o.text)}</div></div><button class="sm p" data-act="stOccRev" data-id="${esc(o._id)}">Review</button></div>`).join('') : '<p class="mut sm">None open.</p>'}
+    </div></div>
+    <h3 style="margin:12px 0 6px">Requests waiting <small class="mut">${req.length}</small></h3>
+    ${req.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Staff</th><th>Request</th><th>Date / time</th><th>Reason</th><th></th></tr></thead><tbody>${req.map(r => `<tr><td><b>${esc(r.name)}</b></td><td>${esc(REQ[r.type] || r.type)}${r.withName ? ' with ' + esc(r.withName) : ''}${r.flight ? ' · ' + esc(r.flight) : ''}</td><td>${esc(fmtD(r.date))}${r.from ? ` ${esc(r.from)}–${esc(r.to || '')}` : ''}</td><td class="sm">${esc(r.reason)}</td><td><button class="sm p" data-act="stReqOk" data-id="${esc(r._id)}">Approve</button> <button class="sm ghost" data-act="stReqNo" data-id="${esc(r._id)}">Reject</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="mut sm">None.</p>'}
+  </div>`;
+}
+
+/* admin analytics: Staff entries tab */
+function staffKpi(D) {
+  const fl = D.flog || [], oc = D.occ || [], rq = D.req || [], ak = D.ack || [];
+  const by = {}; const row = id => by[id] = by[id] || { id, name: '', logs: 0, lead: [], ed: 0, lmc: 0, prob: 0, occ: 0, req: 0, ack: 0 };
+  fl.forEach(l => { const r = row(l.staffId); r.name = l.name; r.logs++; const ls = mins(l.ls); if (ls != null && l.std != null) { let d = stdMin(+l.std) - ls; if (d < -720) d += 1440; if (d > 720) d -= 1440; r.lead.push(d); } r.ed += +l.ed || 0; r.lmc += +l.lmc || 0; if (l.prob) r.prob++; });
+  oc.forEach(o => { const r = row(o.staffId); r.name = r.name || o.name; r.occ++; });
+  rq.forEach(o => { const r = row(o.staffId); r.name = r.name || o.name; r.req++; });
+  ak.forEach(o => { const r = row(o.staffId); r.name = r.name || o.name; r.ack++; });
+  const L = Object.values(by).sort((a, b) => b.logs - a.logs);
+  const avg = a => a.length ? Math.round(a.reduce((s, x) => s + x, 0) / a.length) : '';
+  const pc = {}; fl.filter(l => l.prob).forEach(l => pc[l.prob] = (pc[l.prob] || 0) + 1);
+  const al = {}; fl.forEach(l => { const k = String(l.flt).slice(0, 2); const r = al[k] = al[k] || { n: 0, lead: [], lmc: 0, prob: 0 }; r.n++; const ls = mins(l.ls); if (ls != null) { let d = stdMin(+l.std) - ls; if (d < -720) d += 1440; if (d > 720) d -= 1440; r.lead.push(d); } r.lmc += +l.lmc || 0; if (l.prob) r.prob++; });
+  if (!L.length) return '<div class="empty">No staff entries in this period yet. They start once staff have their own logins (Setup › Staff logins).</div>';
+  return `<div class="card"><h2>Staff entries per person</h2><p class="mut sm">Loadsheet lead = minutes between the loadsheet time and STD (positive = before STD). Logged by the agents themselves.</p>
+    <div class="scroll"><table class="stack"><thead><tr><th>Staff</th><th>Flights logged</th><th>Avg LS lead (min)</th><th>Late LS (after STD)</th><th>Editions</th><th>LMCs</th><th>With problem</th><th>Occurrences</th><th>Requests</th><th>Allocations received</th></tr></thead><tbody>
+    ${L.map(r => `<tr><td><b>${esc(sn(r.id) || r.name)}</b> <span class="mut sm">${esc(r.name)}</span></td><td>${r.logs}</td><td>${avg(r.lead)}</td><td>${r.lead.filter(x => x < 0).length}</td><td>${r.ed}</td><td>${r.lmc}</td><td>${r.prob}</td><td>${r.occ}</td><td>${r.req}</td><td>${r.ack}</td></tr>`).join('')}</tbody></table></div></div>
+    <div class="grid g2"><div class="card"><h2>Per airline</h2><div class="scroll"><table class="stack"><thead><tr><th>Airline</th><th>Flights</th><th>Avg LS lead</th><th>LMCs</th><th>With problem</th></tr></thead><tbody>${Object.entries(al).sort((a, b) => b[1].n - a[1].n).map(([k, r]) => `<tr><td><b>${esc(k)}</b></td><td>${r.n}</td><td>${avg(r.lead)}</td><td>${r.lmc}</td><td>${r.prob}</td></tr>`).join('')}</tbody></table></div></div>
+    <div class="card"><h2>Problems reported</h2>${Object.keys(pc).length ? Object.entries(pc).sort((a, b) => b[1] - a[1]).map(([k, n]) => `<p class="sm" style="margin:4px 0"><b>${n}</b> · ${esc(PROB[k] || k)}</p>`).join('') : '<p class="mut">None.</p>'}
+      <h3>Occurrences</h3>${oc.length ? Object.entries(oc.reduce((m, o) => (m[o.type] = (m[o.type] || 0) + 1, m), {})).map(([k, n]) => `<p class="sm" style="margin:4px 0"><b>${n}</b> · ${esc(OCC[k] || k)}</p>`).join('') : '<p class="mut">None.</p>'}</div></div>`;
+}
+
+/* staff logins in Setup */
+function staffLoginsCard() {
+  if (!isAdmin()) return '';
+  if (!P2()) return `<div class="card"><h2>Phase 2 · LC staff access <small>off</small><span class="r"><button class="sm ghost" data-act="stPhase" data-on="1">Turn on phase 2</button></span></h2><p class="mut sm" style="margin:0">Planned for the next phase: LC agents get their own login to (1) confirm they received their allocation, (2) log loadsheet, edition, LMC and MVT times for each flight, (3) send OT, excuse, swap and 1-day vacation requests for supervisor approval, and (6) report occurrences under each flight or task. Until then, supervisors enter everything and each agent gets their allocation by email from Reports › LC allocation › Send each agent their own flights.</p></div>`;
+  const st = staffOf('LC').filter(s => !isSup(s)), has = st.filter(s => S.users[s.id] && S.users[s.id].role === 'staff');
+  return `<div class="card"><h2>Staff logins · phase 2 <small>LC agents · ${has.length} of ${st.length}</small><span class="r"><button class="sm ghost" data-act="stPhase" data-on="">Turn phase 2 off</button> <button class="sm p" data-act="stBulk" ${has.length === st.length ? 'disabled' : ''}>Create logins for all without one</button></span></h2>
+    <p class="mut sm">Staff sign in with PRN@saudiags.com and see only their own flights, tasks and requests. Passwords are shown once for you to send privately.</p>
+    <div class="scroll" style="max-height:40vh"><table class="stack"><thead><tr><th>Staff</th><th>Username</th><th>Status</th><th></th></tr></thead><tbody>
+    ${st.map(s => { const u = S.users[s.id]; return `<tr><td>${esc(s.name)}</td><td class="sm">${esc(emailOf(s.id))}</td><td>${u ? (u.active === false ? '<span class="tag bad">Disabled</span>' : `<span class="tag g">Active</span>${u.role !== 'staff' ? ' <span class="tag">' + esc(u.role) + '</span>' : ''}`) : '<span class="mut">No login</span>'}</td><td><button class="sm ${u ? 'ghost' : 'p'}" data-act="stPw" data-u="${esc(s.id)}" data-n="${esc(s.name)}" ${u && u.role !== 'staff' ? 'disabled title="Has a supervisor account"' : ''}>${u ? 'Reset password' : 'Create login'}</button>${u ? ` <button class="sm ghost" data-act="uTog" data-u="${esc(s.id)}">${u.active === false ? 'Enable' : 'Disable'}</button>` : ''}</td></tr>`; }).join('')}
+    </tbody></table></div></div>`;
+}
+async function staffPw(id, name) {
+  const pw = randPw(); await setPassword(id, { role: 'staff', name, func: 'LC', email: emailOf(id), active: true }, pw, true); return pw;
+}
+function pwListDlg(list) {
+  const txt = list.map(x => `${x.name}\t${x.email}\t${x.pw}`).join('\n');
+  openDlg(`<h3 style="margin:0">New staff logins (${list.length})</h3><p class="mut sm">Shown once. Copy and send each password privately. Stored only as a scrambled hash.</p>
+    <div class="scroll" style="max-height:50vh"><table class="stack"><thead><tr><th>Name</th><th>Username</th><th>Password</th></tr></thead><tbody>${list.map(x => `<tr><td>${esc(x.name)}</td><td class="sm">${esc(x.email)}</td><td style="font:600 15px ui-monospace,monospace;user-select:all">${esc(x.pw)}</td></tr>`).join('')}</tbody></table></div>
+    <textarea id="pwAll" readonly style="position:absolute;left:-9999px">${esc(txt)}</textarea>
+    <div class="row" style="justify-content:flex-end"><button type="button" class="ghost" data-act="stPwCopy">Copy all</button><button type="button" class="p" data-act="stDlgClose">Done</button></div>`);
+}
+
+
+/* ---------- own password: change every PW_DAYS days, first login after a reset, forgot-password requests ---------- */
+const PW_DAYS = 90;
+function vMyPw() {
+  const why = SESSION.mustPw === 'new' ? 'You signed in with a password given by the admin. Choose your own password to continue.' : SESSION.mustPw === 'old' ? `Your password is more than ${PW_DAYS} days old. Choose a new one to continue.` : 'Choose a new password.';
+  return `<div class="card" style="max-width:480px;margin:40px auto"><h2>New password</h2><p class="mut sm">${esc(why)} At least 8 characters, with letters and numbers, and different from the old one.</p>
+    <form id="myPwF" class="fg1"><div class="f"><label for="np1">New password</label><input id="np1" type="password" minlength="8" required autocomplete="new-password"></div><div class="f"><label for="np2">Repeat new password</label><input id="np2" type="password" minlength="8" required autocomplete="new-password"></div>
+    <div class="row"><button class="p">Save password</button>${SESSION.mustPw ? '<button type="button" class="ghost" data-act="signOut">Sign out</button>' : '<button type="button" class="ghost" data-act="stPwCancel">Cancel</button>'}</div></form></div>`;
+}
+async function saveMyPw() {
+  const p1 = $('#np1').value, p2 = $('#np2').value, u = S.users[SESSION.user];
+  if (p1 !== p2) throw new Error('The two passwords differ');
+  if (p1.length < 8 || !/[A-Za-z]/.test(p1) || !/\d/.test(p1)) throw new Error('Use at least 8 characters with letters and numbers');
+  if (!u) throw new Error('Account not found');
+  if ((await pwHash(p1, u.salt)) === u.hash) throw new Error('Choose a password different from the old one');
+  const { _id, salt, hash, mustChange, ...base } = u; await setPassword(SESSION.user, base, p1, false);
+  SESSION.mustPw = false; try { sessionStorage.setItem('sgs-user', JSON.stringify(SESSION)); } catch (e) {} pwView = false; toast('Password changed'); try { document.activeElement && document.activeElement.blur(); } catch (e) {} render();
+}
+let pwView = false;
+function pwReqCard() {
+  if (!isAdmin()) return '';
+  const L = (S.pwreq || []).filter(r => r.status === 'Open');
+  if (!L.length) return '';
+  return `<div class="card"><h2>Password reset requests <small>${L.length}</small></h2><p class="mut sm">The new temporary password goes only to the person's own SGS Teams chat or SGS email, so only the real owner of that account receives it. They must choose their own password at the next sign-in.</p>
+    ${L.map(r => `<div class="ev"><div><b>${esc(r.name || r.user)}</b> · ${esc(emailOf(r.user))}<div class="sm mut">asked ${esc(r.at)}${r.note ? ' · ' + esc(r.note) : ''}</div></div><div class="row" style="gap:6px"><button class="sm p" data-act="stPwSend" data-u="${esc(r.user)}" data-id="${esc(r._id)}">Reset and send</button><button class="sm ghost" data-act="stPwDrop" data-id="${esc(r._id)}">Dismiss</button></div></div>`).join('')}</div>`;
+}
+function sendPwDlg(name, email, pw) {
+  const teams = 'https://teams.microsoft.com/l/chat/0/0?users=' + encodeURIComponent(email);
+  const mail = 'https://outlook.office.com/mail/deeplink/compose?to=' + encodeURIComponent(email) + '&subject=' + encodeURIComponent('LC & FIC Shift System - temporary password');
+  openDlg(`<h3 style="margin:0">Temporary password for ${esc(name)}</h3><p class="sm">Username: <b>${esc(email)}</b></p><p id="pwShow" style="font:600 22px/1.2 ui-monospace,monospace;letter-spacing:.06em;background:#eef4f6;padding:10px 14px;border-radius:8px;user-select:all">${esc(pw)}</p>
+    <p class="mut sm">1. Copy the password. 2. Open the person's own SGS Teams chat (or SGS email) and paste it there. Never send it by WhatsApp or SMS. They must change it at the next sign-in.</p>
+    <div class="row" style="justify-content:flex-end;flex-wrap:wrap"><button type="button" class="ghost" data-act="stPwCopy1">Copy password</button><a class="btn" href="${esc(teams)}" target="_blank" rel="noopener"><button type="button" class="ghost">Open Teams chat</button></a><a href="${esc(mail)}" target="_blank" rel="noopener"><button type="button" class="ghost">Open Outlook email</button></a><button type="button" class="p" data-act="stDlgClose">Done</button></div>`);
+}
+
+/* actions */
+document.addEventListener('click', async ev => {
+  const b = ev.target.closest('[data-act]'); if (!b || !/^st[A-Z]/.test(b.dataset.act || '')) return;
+  const a = b.dataset.act;
+  try {
+    if (a === 'stPhase') { await Store.set('settings/phase', { staff: !!b.dataset.on, by: me(), at: nowStamp() }); toast(b.dataset.on ? 'Phase 2 on: staff logins enabled' : 'Phase 2 off: staff logins paused'); return; }
+    if (a === 'stMyPw') { pwView = true; render(); return; }
+    if (a === 'stPwCancel') { pwView = false; render(); return; }
+    if (a === 'stPwCopy1') { const t = $('#pwShow').textContent; try { await navigator.clipboard.writeText(t); } catch (e) {} toast('Password copied'); return; }
+    if (a === 'stForgot') {
+      fDlg('Forgot your password', [{ k: 'u', label: 'Your username (PRN@saudiags.com)', req: 1 }, { k: 'note', label: 'Anything the admin should know (optional)' }], async v => {
+        const uname = userKey(v.u), u = S.users[uname];
+        if (AUTH) { await AUTH.askReset({ user: uname, note: v.note }); toast('Sent. The admin will send a temporary password to your SGS Teams or email.'); return; }
+        if (!u || u.role === 'admin') throw new Error('No account with that username. Check it, or ask your supervisor.');
+        await Store.set('pwreq/' + uname, { kind: 'pwreq', user: uname, name: u.name, note: v.note, status: 'Open', at: nowStamp() });
+        toast('Sent. The admin will send a temporary password to your SGS Teams or email.');
+      }, { ok: 'Send request', pre: '<p class="mut sm" style="margin:0">The admin sends a temporary password only to your own SGS Teams chat or SGS email.</p>' }); return;
+    }
+    if (a === 'stPwSend') { const id = b.dataset.u, u = S.users[id]; if (!u) return; const pw = randPw(); const { _id, salt, hash, ...base } = u; await setPassword(id, base, pw, true); const r = (S.pwreq || []).find(x => x._id === b.dataset.id); if (r) { const { _id: rid, ...rr } = r; await Store.set('pwreq/' + rid, { ...rr, status: 'Done', doneBy: me(), doneAt: nowStamp() }); } sendPwDlg(u.name, emailOf(id), pw); return; }
+    if (a === 'stPwDrop') { const r = (S.pwreq || []).find(x => x._id === b.dataset.id); if (r) { const { _id, ...rr } = r; await Store.set('pwreq/' + _id, { ...rr, status: 'Dismissed', doneBy: me(), doneAt: nowStamp() }); } return; }
+    if (a === 'stDlgClose') { $('#dlg').close(); render(); return; }
+    if (a === 'stPwCopy') { const t = $('#pwAll'); try { await navigator.clipboard.writeText(t.value); } catch (e) { t.select(); document.execCommand('copy'); } toast('Copied'); return; }
+    if (a === 'stPw') { const id = b.dataset.u, n = b.dataset.n; const pw = await staffPw(id, n); pwListDlg([{ name: n, email: emailOf(id), pw }]); return; }
+    if (a === 'stBulk') { const st = staffOf('LC').filter(s => !isSup(s) && !S.users[s.id]); if (!st.length) return; const out = []; for (const s of st) { out.push({ name: s.name, email: emailOf(s.id), pw: await staffPw(s.id, s.name) }); } pwListDlg(out); return; }
+    if (a === 'stAck') { const prn = SESSION.prn, f = SESSION.func || 'LC', sh = b.dataset.sh; await Store.set(`ack/${S.date}-${f}-${sh}-${prn}`, { date: S.date, month: month(), shift: sh, func: f, staffId: prn, name: SESSION.name, at: nowStamp() }); toast('Thanks, your supervisor can see you have it'); return; }
+    if (a === 'stLog') {
+      const prn = SESSION.prn, f = SESSION.func || 'LC', k = b.dataset.k, cur = flogOf(prn, k) || {};
+      fDlg(`${b.dataset.flt} · STD ${hhmm(+b.dataset.std)} UTC`, [
+        { k: 'ls', label: 'Final loadsheet sent (UTC)', type: 'time', val: cur.ls || '' },
+        { k: 'ed', label: 'Loadsheet edition number', type: 'number', val: cur.ed || '' },
+        { k: 'lmc', label: 'Number of LMCs', type: 'number', val: cur.lmc || '0' },
+        { k: 'mvt', label: 'MVT sent (UTC)', type: 'time', val: cur.mvt || '' },
+        { k: 'prob', label: 'Any problem?', type: 'select', val: cur.prob || '', opts: Object.entries(PROB) },
+        { k: 'note', label: 'Short note (what happened, who informed)', type: 'textarea', val: cur.note || '' }], async v => {
+        if (v.prob && !v.note) throw new Error('Add a short note about the problem');
+        await Store.set(`flog/${S.date}-${prn}-${safeK(k)}`, { kind: 'flog', date: S.date, month: month(), shift: b.dataset.sh, func: f, staffId: prn, name: SESSION.name, flt: b.dataset.flt, fkey: k, std: +b.dataset.std, ls: v.ls, ed: v.ed, lmc: v.lmc, mvt: v.mvt, prob: v.prob, note: v.note, at: nowStamp() });
+        toast('Flight logged');
+      }, { ok: 'Save' }); return;
+    }
+    if (a === 'stOcc') {
+      const prn = SESSION.prn, f = SESSION.func || 'LC';
+      fDlg(`Report an occurrence · ${b.dataset.flt}`, [{ k: 'type', label: 'What kind', type: 'select', opts: Object.entries(OCC) }, { k: 'text', label: 'What happened (time, who, what was done)', type: 'textarea', req: 1 }], async v => {
+        await Store.set('occ/' + uid(), { date: S.date, month: month(), shift: b.dataset.sh, func: f, staffId: prn, name: SESSION.name, flt: b.dataset.flt, type: v.type, text: v.text, status: 'Open', act: '', at: nowStamp() });
+        toast('Sent to your supervisor');
+      }, { ok: 'Send to supervisor' }); return;
+    }
+    if (a === 'stReq') {
+      const prn = SESSION.prn, f = SESSION.func || 'LC', mates = staffOf(f).filter(s => s.id !== prn);
+      fDlg('New request', [{ k: 'type', label: 'Request', type: 'select', opts: Object.entries(REQ) }, { k: 'date', label: 'Date', type: 'date', req: 1, val: S.date }, { k: 'from', label: 'From (time, if it applies)', type: 'time' }, { k: 'to', label: 'To (time, if it applies)', type: 'time' },
+        { k: 'flight', label: 'Flight (for overtime, if any)', ph: 'e.g. QR1189' }, { k: 'with', label: 'Swap with (for a shift swap)', type: 'select', opts: [['', '-'], ...mates.map(s => [s.id, s.name])] }, { k: 'reason', label: 'Reason / justification', type: 'textarea', req: 1 }], async v => {
+        if (v.type === 'SWAP' && !v.with) throw new Error('Choose who you swap with');
+        if ((v.type === 'OT' || v.type.startsWith('EXCUSE')) && !v.from) throw new Error('Add the time');
+        const w = mates.find(s => s.id === v.with);
+        await Store.set('req/' + uid(), { date: v.date, month: v.date.slice(0, 7), func: f, staffId: prn, name: SESSION.name, type: v.type, from: v.from, to: v.to, flight: v.flight.toUpperCase(), with: v.with || '', withName: w ? w.name : '', reason: v.reason, status: 'Pending', at: nowStamp() });
+        toast('Request sent');
+      }, { ok: 'Send request' }); return;
+    }
+    if (a === 'stOccRev') {
+      const o = S.occ.find(x => x._id === b.dataset.id); if (!o) return;
+      fDlg(`Review · ${o.flt} · ${o.name}`, [{ k: 'act', label: 'Action taken / outcome', type: 'textarea', req: 1 }, { k: 'log', label: 'Also add it to this shift\'s events', type: 'check', val: true }], async v => {
+        const { _id, ...r } = o; await Store.set('occ/' + _id, { ...r, status: 'Reviewed', act: v.act, revBy: me(), revAt: nowStamp() });
+        if (v.log && o.date === S.date) { const L = structuredClone(logOf(o.shift, o.func)); L.events = [...(L.events || []), { t: `${o.flt}: ${OCC[o.type] || o.type} (reported by ${o.name}). ${o.text} · Action: ${v.act}`, by: me(), at: nowStamp() }]; await saveLog(L); }
+        toast('Reviewed');
+      }, { ok: 'Save review' }); return;
+    }
+    if (a === 'stReqNo') {
+      const r = S.reqP.find(x => x._id === b.dataset.id); if (!r) return;
+      fDlg(`Reject · ${REQ[r.type] || r.type} · ${r.name}`, [{ k: 'note', label: 'Reason (shown to the staff member)', type: 'textarea', req: 1 }], async v => { const { _id, ...x } = r; await Store.set('req/' + _id, { ...x, status: 'Rejected', decBy: me(), decAt: nowStamp(), decNote: v.note }); toast('Rejected'); }, { ok: 'Reject' }); return;
+    }
+    if (a === 'stReqOk') {
+      const r = S.reqP.find(x => x._id === b.dataset.id); if (!r) return;
+      const ex = r.type.startsWith('EXCUSE') ? (S.reqMonth || []).filter(x => x.staffId === r.staffId && x.type.startsWith('EXCUSE') && x.status === 'Approved' && x.month === r.month).length : 0;
+      const fields = [{ k: 'note', label: 'Note (optional)' }];
+      if (r.type === 'VAC') fields.unshift({ k: 'ban', label: 'Administration confirmed there is no vacation ban', type: 'check', val: false }, { k: 'conf', label: 'Confirmed by (name)', req: 1 });
+      fDlg(`Approve · ${REQ[r.type] || r.type} · ${r.name}`, fields, async v => {
+        if (ex && !isAdmin()) throw new Error('Already one excuse approved this month. Only an admin can approve another.');
+        if (r.type === 'VAC' && !v.ban) throw new Error('Tick the no-vacation-ban confirmation');
+        const { _id, ...x } = r, by = me() || 'supervisor';
+        await Store.set('req/' + _id, { ...x, status: 'Approved', decBy: by, decAt: nowStamp(), decNote: v.note || '' });
+        const s = BYPRN(r.staffId) || { id: r.staffId, name: r.name }, f = r.func, base = { date: r.date, month: r.month, shift: '', func: f, staffId: s.id, name: s.name, prn: s.id, duty: codeFor(f, s, r.date) || '-' };
+        if (r.type === 'OT') { const m1 = mins(r.from), m2 = mins(r.to); let mm = m1 != null && m2 != null ? m2 - m1 : 0; if (mm < 0) mm += 1440; await Store.set('ot/' + uid(), { ...base, from: r.from, to: r.to, mins: mm, flight: r.flight, reason: r.reason, sup: by, status: 'Approved', fromReq: _id, at: nowStamp() }); }
+        if (r.type.startsWith('EXCUSE') || r.type === 'VAC') await Store.set('att/' + uid(), { ...base, status: r.type, remarks: r.reason, time: r.from + (r.to ? '–' + r.to : ''), justif: r.reason, ...(r.type === 'VAC' ? { noBan: true, banBy: v.conf } : {}), fromReq: _id, by, at: nowStamp() });
+        toast(r.type === 'SWAP' ? 'Approved. Make the swap in the roster adjustments.' : 'Approved and recorded');
+      }, { ok: 'Approve', pre: ex ? `<p class="warnt sm">${esc(r.name)} already has ${ex} excuse approved this month.${isAdmin() ? ' As admin you can still approve.' : ''}</p>` : '' }); return;
+    }
+  } catch (e) { toast('Not saved: ' + (e.message || e)); }
+});
+
+/* wire into the app */
+VIEWS.me = () => vMe();
+const _shiftV = VIEWS.shift; VIEWS.shift = () => staffEntriesCard() + _shiftV();
+const _setupV = VIEWS.setup; VIEWS.setup = () => { const h = _setupV(); return isAdmin() ? pwReqCard() + h + staffLoginsCard() : h; };
+for (const k of Object.keys(VIEWS)) { const f0 = VIEWS[k]; VIEWS[k] = () => pwView ? vMyPw() : f0(); }
+const _shiftV2 = VIEWS.shift; VIEWS.shift = () => (isAdmin() && (S.pwreq || []).some(r => r.status === 'Open') ? `<div class="banner" style="margin-bottom:12px">🔑 ${(S.pwreq || []).filter(r => r.status === 'Open').length} password reset request(s) waiting. <a href="#setup">Open Setup</a></div>` : '') + _shiftV2();
+
+
+
+/* ---------- E-filing pilot: agents file each flight's messages, supervisors review ----------
+   efile/{id}     one filed document: { kind:'efile', date, month, shift, func, fkey, flt, al, std, type, rx (HHMM UTC), source, file, raw,
+                  by (PRN or account), byName, byRole, at, ts, status: Waiting | Accepted | Returned, revBy, revAt, note }
+   settings/efile { on, airlines:[..], agents:[PRN..], base:{LC:[types],FIC:[types]}, req:{AL:{LC:[..],FIC:[..]}}, due:{type: minutes after STD} }
+   The record shape is fixed: a later mail feed (Power Automate / Microsoft Graph) writes the same record with source 'mail',
+   and the agent only confirms it. Nothing else in the app has to change. */
+const EF_T = { LS: 'Loadsheet', LMC: 'LMC', LDM: 'LDM', CPM: 'CPM', NOTOC: 'NOTOC', 'MVT-AD': 'MVT departure', 'MVT-AA': 'MVT arrival', UWS: 'UWS', DLY: 'Delay remarks', OTHER: 'Other' };
+const EF_FN = { LS: 'LC', LMC: 'LC', LDM: 'LC', CPM: 'LC', NOTOC: 'LC', 'MVT-AD': 'FIC', 'MVT-AA': 'FIC', UWS: 'FIC', DLY: 'FIC', OTHER: '' };
+const EF_DEF = { on: false, airlines: ['TK', 'QR', 'MS'], agents: [], req: {}, base: { LC: ['LS', 'LDM'], FIC: ['MVT-AD'] }, due: { LS: 0, LMC: 15, LDM: 30, CPM: 30, NOTOC: 0, 'MVT-AD': 30, 'MVT-AA': 30, UWS: -60, DLY: 60, OTHER: 60 } };
+const EF_ST = { ok: ['ok', 'Accepted'], wait: ['am', 'Waiting for review'], ret: ['bad', 'Returned'], miss: ['bad', 'Missing, past due'], open: ['', 'Not filed yet'] };
+S.efile = []; S.efSet = null;
+const EF = () => { const d = S.efSet || {}; return { ...EF_DEF, ...d, base: { ...EF_DEF.base, ...(d.base || {}) }, due: { ...EF_DEF.due, ...(d.due || {}) }, req: d.req || {}, airlines: d.airlines || EF_DEF.airlines, agents: d.agents || [] }; };
+const efOn = () => !!EF().on;
+const efAir = al => EF().airlines.includes(al);
+const efReq = (al, f) => { const E = EF(), r = (E.req[al] || {})[f]; return r || E.base[f] || []; };
+const efNo = n => String(n || '').replace(/^0+(?=\d)/, '');
+const efFnOf = t => EF_FN[t] || '';
+const efUTCmin = () => { const d = new Date(); return d.getUTCHours() * 60 + d.getUTCMinutes(); };
+const efNowHHMM = () => { const m = efUTCmin(); return pad(Math.floor(m / 60)) + pad(m % 60); };
+const efStdMs = x => Date.UTC(+S.date.slice(0, 4), +S.date.slice(5, 7) - 1, +S.date.slice(8, 10)) + (x.d ? 864e5 : 0) + (Math.floor(x.std / 100) * 60 + x.std % 100) * 6e4;
+const efLateBy = (r, std) => { const a = mins(r.rx), s = Math.floor(std / 100) * 60 + std % 100; if (a == null) return 0; let d = a - s; if (d < -720) d += 1440; if (d >= 720) d -= 1440; return d - (+EF().due[r.type] || 0); };
+
+/* message reader: standard IATA AHM texts (MVT, LDM, CPM, UWS), loadsheet, LMC and NOTOC */
+function efParse(txt) {
+  const T = String(txt || '').toUpperCase().replace(/\r/g, ''), L = T.split('\n').map(s => s.trim()).filter(Boolean), top = L.slice(0, 8);
+  const has = re => top.some(l => re.test(l));
+  let type = '';
+  if (has(/^MVT\b/)) type = L.some(l => /^AA\d{4}/.test(l)) && !L.some(l => /^AD\d{4}/.test(l)) ? 'MVT-AA' : 'MVT-AD';
+  else if (has(/^LDM\b/)) type = 'LDM';
+  else if (has(/^CPM\b/)) type = 'CPM';
+  else if (has(/^UWS\b/)) type = 'UWS';
+  else if (/\bNOTOC\b|NOTIFICATION TO CAPTAIN|SPECIAL LOAD NOTIFICATION/.test(T)) type = 'NOTOC';
+  else if (/LOAD\s?SHEET/.test(T)) type = 'LS';
+  else if (has(/^LMC\b/) || /LAST MINUTE CHANGE/.test(T)) type = 'LMC';
+  let al = '', no = '', day = '';
+  for (const l of L) {
+    if (/^(A[AD]|E[AT]|DL|SI|PX|NI)\d/.test(l) || /^(QU|QD|QK|QN|QX)\s/.test(l)) continue;
+    const m = l.match(/(?:^|[\s.])([A-Z]{2}|[A-Z]\d|\d[A-Z])\s?(\d{1,4}[A-Z]?)\/(\d{2})(?:[A-Z]{3})?(?=$|[\s./])/) || l.match(/\b(?:FLIGHT|FLT)\W+([A-Z]{2}|[A-Z]\d|\d[A-Z])\s?(\d{1,4}[A-Z]?)\b/);
+    if (m) { al = m[1]; no = efNo(m[2]); day = m[3] || ''; break; }
+  }
+  const ad = T.match(/(?:^|\n)\s*A[DA](\d{4})(?:\/(\d{4}))?/);
+  const reg = (T.match(/\/\d{2}\.([A-Z0-9-]{4,7})\./) || [])[1] || '';
+  return { type, al, no, day, time: ad ? ad[1] : '', reg, dly: type === 'MVT-AD' && /(?:^|\n)\s*DL\d{2}/.test(T) };
+}
+const efPilotFlights = () => ((S.dfs && S.dfs.flights) || []).filter(x => efAir(x.al)).sort((a, b) => (a.d || 0) - (b.d || 0) || a.std - b.std);
+const efFind = (al, no) => efPilotFlights().find(x => x.al === al && efNo(x.no) === no) || ((S.dfs && S.dfs.flights) || []).find(x => x.al === al && efNo(x.no) === no);
+const efShiftOf = k => SH_ORDER.find(sh => shiftFlights(sh).some(x => fKey(x) === k)) || S.shift;
+const efLatest = (k, t) => S.efile.filter(r => r.fkey === k && r.type === t).sort((a, b) => String(b.ts).localeCompare(String(a.ts)))[0] || null;
+function efDoc(x, t) {
+  const r = efLatest(fKey(x), t), late = r ? efLateBy(r, x.std) > 0 : false;
+  if (!r) return { st: Date.now() > efStdMs(x) + (+EF().due[t] || 0) * 6e4 ? 'miss' : 'open', r, late: false };
+  return { st: r.status === 'Accepted' ? 'ok' : r.status === 'Returned' ? 'ret' : 'wait', r, late };
+}
+function efFlight(x, f) {
+  const fs = (allocOf(efShiftOf(fKey(x)), f).fst || {})[fKey(x)] || '';
+  if (/CANX|XXLD/.test(fs)) return { st: 'na', docs: [] };
+  const req = efReq(x.al, f), extra = [...new Set(S.efile.filter(r => r.fkey === fKey(x) && r.func === f && !req.includes(r.type)).map(r => r.type))];
+  const docs = [...req.map(t => ({ t, req: true, ...efDoc(x, t) })), ...extra.map(t => ({ t, req: false, ...efDoc(x, t) }))];
+  const st = docs.some(d => d.st === 'miss' || d.st === 'ret') ? 'red' : docs.some(d => d.st === 'wait' || d.late) ? 'amber' : docs.filter(d => d.req).every(d => d.st === 'ok') && docs.some(d => d.req) ? 'green' : 'open';
+  return { st, docs };
+}
+const EF_FST = { red: ['r', 'Action needed'], amber: ['', 'Waiting or late'], green: ['g', 'Complete'], open: ['x', 'Open'], na: ['x', 'Cancelled / not handled'] };
+const efChip = d => `<span class="tag ${EF_ST[d.st][0]}" title="${esc(EF_T[d.t] + ': ' + EF_ST[d.st][1] + (d.late ? ', filed late' : '') + (d.r ? ' · ' + (d.r.byName || '') + ' ' + (d.r.rx || '') + 'Z' : ''))}">${d.st === 'ok' ? '✓ ' : d.st === 'wait' ? '… ' : d.st === 'open' ? '' : '✗ '}${esc(d.t)}${d.req ? '' : ' (extra)'}${d.late ? ' · late' : ''}</span>`;
+
+/* filing dialog: paste or drop the message; the reader fills type, flight and time; the agent can correct them */
+function efFileDlg(k0) {
+  const fl = efPilotFlights(), mine = isStaff() ? SESSION.prn : '';
+  const myKeys = mine ? new Set(SH_ORDER.flatMap(sh => Object.entries((S.alloc[(SESSION.func || 'LC') + sh] || {}).assign || {}).filter(([, as]) => as.some(a => a.id === mine)).map(([k]) => k))) : null;
+  const opts = fl.map(x => `<option value="${esc(fKey(x))}" ${fKey(x) === k0 ? 'selected' : ''}>${hhmm(x.std)}${x.d ? ' +1' : ''} · ${esc(fName(x))}${myKeys && myKeys.has(fKey(x)) ? ' · mine' : ''}</option>`).join('');
+  const types = Object.entries(EF_T).map(([v, t]) => `<option value="${v}">${esc(v === t ? t : v + ' · ' + t)}</option>`).join('');
+  openDlg(`<h3 style="margin:0">File a flight document</h3><p class="mut sm" style="margin:4px 0 0">${esc(dLabel(S.date))} · pilot airlines ${esc(EF().airlines.join(', '))}. Paste the message text, or choose a text or email file. Leave out passenger names and personal details.</p>
+    <div class="fg1"><div class="f"><label for="efRaw">Message text</label><textarea id="efRaw" data-noar rows="8" style="font:13px/1.35 ui-monospace,monospace" placeholder="MVT&#10;TK095/22.TCJJA.JED&#10;AD0742/0758 EA1100 IST"></textarea></div>
+    <div class="f"><label for="efFile">Or a file (.txt, .eml)</label><input id="efFile" type="file" accept=".txt,.eml,.log,text/plain,message/rfc822"></div>
+    <p id="efHint" class="sm mut" style="margin:0">The reader fills in the type, flight and time from the text.</p>
+    <div class="fg" style="margin:0"><div class="f"><label for="efType">Document</label><select id="efType" required><option value="">Choose…</option>${types}</select></div>
+    <div class="f"><label for="efFlt">Flight</label><select id="efFlt" required><option value="">Choose…</option>${opts}</select></div>
+    <div class="f"><label for="efRx">Received / sent time (UTC, HHMM)</label><input id="efRx" inputmode="numeric" pattern="[0-2][0-9][0-5][0-9]" maxlength="4" value="${efNowHHMM()}" required></div></div></div>
+    <div class="row" style="justify-content:flex-end"><button type="button" class="ghost" id="dCancel">Cancel</button><button class="p">File document</button></div>`, async () => {
+    const raw = $('#efRaw').value.trim(), type = $('#efType').value, k = $('#efFlt').value, rx = $('#efRx').value.trim(), file = ($('#efFile').files[0] || {}).name || '';
+    if (!raw) throw new Error('Paste the message text first');
+    if (!type || !k) throw new Error('Choose the document type and the flight');
+    if (!/^([01]\d|2[0-3])[0-5]\d$/.test(rx)) throw new Error('Time must be HHMM in UTC');
+    if (raw.length > 20000) throw new Error('Too long. File the message text only, without attachments');
+    const x = fl.find(y => fKey(y) === k), f = efFnOf(type) || SESSION.func || S.func, ts = new Date().toISOString();
+    await Store.set('efile/' + uid(), { kind: 'efile', date: S.date, month: month(), shift: efShiftOf(k), func: f, fkey: k, flt: fName(x), al: x.al, std: x.std, type, rx, source: file ? 'file' : 'paste', file, raw,
+      by: SESSION.prn || SESSION.user, byName: isStaff() ? SESSION.name : (me() || SESSION.name), byRole: SESSION.role, at: nowStamp(), ts, status: 'Waiting', revBy: '', revAt: '', note: '' });
+    toast(`${type} filed for ${fName(x)}`);
+  });
+  const read = () => {
+    const p = efParse($('#efRaw').value), h = $('#efHint'); if (!h) return;
+    if (p.type) $('#efType').value = p.type;
+    let x = null; if (p.al) { x = efFind(p.al, p.no); if (x && efAir(x.al)) $('#efFlt').value = fKey(x); }
+    if (p.time) $('#efRx').value = p.time;
+    const bits = [p.type ? EF_T[p.type] : 'type not recognised, choose it', p.al ? `${p.al}${p.no}${p.day ? '/' + p.day : ''}` + (x ? (efAir(x.al) ? '' : ' (not a pilot airline)') : ' (not on today\'s DFS)') : 'flight not found, choose it', p.time ? 'time ' + p.time + 'Z' : '', p.reg, p.dly ? 'delay code in the MVT' : ''].filter(Boolean);
+    h.textContent = 'Reader found: ' + bits.join(' · '); h.className = 'sm ' + (p.type && x ? 'okline' : 'warnt');
+  };
+  $('#efRaw').addEventListener('input', read);
+  $('#efFile').addEventListener('change', async ev => { const fi = ev.target.files[0]; if (!fi) return; if (fi.size > 200000) { toast('File too large. Paste the message text instead'); return; } let t = await fi.text(); const i = t.search(/\r?\n\r?\n/); if (/\.eml$/i.test(fi.name) && i > 0) t = t.slice(i).trim(); $('#efRaw').value = t.slice(0, 20000); read(); });
+}
+
+function efViewDlg(id) {
+  const r = S.efile.find(x => x._id === id); if (!r) return;
+  const canRev = !isStaff() && r.status === 'Waiting', canDel = isAdmin() || (r.status === 'Waiting' && r.by === (SESSION.prn || SESSION.user));
+  openDlg(`<h3 style="margin:0">${esc(r.type)} · ${esc(r.flt)} <span class="tag ${r.status === 'Accepted' ? 'ok' : r.status === 'Returned' ? 'bad' : 'am'}">${esc(r.status)}</span></h3>
+    <p class="sm" style="margin:4px 0">${esc(EF_T[r.type] || r.type)} · ${esc(fmtD(r.date))} · ${esc(r.rx)}Z · filed by ${esc(r.byName)} at ${esc(r.at)}${r.file ? ' · file ' + esc(r.file) : ''}${efLateBy(r, r.std) > 0 ? ` · <b class="w">${efLateBy(r, r.std)} min after due time</b>` : ''}</p>
+    ${r.revBy ? `<p class="sm mut" style="margin:0 0 6px">${esc(r.status)} by ${esc(r.revBy)} · ${esc(r.revAt)}${r.note ? ' · ' + esc(r.note) : ''}</p>` : ''}
+    <pre data-noar style="white-space:pre-wrap;max-height:46vh;overflow:auto;background:#f3f6f7;border-radius:8px;padding:10px;font:12.5px/1.4 ui-monospace,monospace;color:#123">${esc(r.raw)}</pre>
+    <div class="row" style="justify-content:flex-end;flex-wrap:wrap">${canDel ? `<button type="button" class="ghost" data-act="efDel" data-id="${esc(id)}" style="margin-inline-end:auto;color:var(--red)">Delete</button>` : ''}<button type="button" class="ghost" id="dCancel">Close</button>${canRev ? `<button type="button" class="ghost" data-act="efRet" data-id="${esc(id)}">Return to agent</button><button type="button" class="p" data-act="efAcc" data-id="${esc(id)}">Accept</button>` : ''}</div>`, async () => {});
+}
+
+/* supervisor review queue */
+function vEfile() {
+  const E = EF();
+  if (!E.on) return `<div class="card"><h2>E-filing pilot <small>off</small></h2><p class="mut">The e-filing pilot is switched off. ${isAdmin() ? 'Turn it on in Setup › E-filing pilot, and choose the pilot airlines and agents there.' : 'The admin switches it on in Setup.'}</p></div>`;
+  const f = S.func, sh = S.shift, al = allocOf(sh, f), fl = shiftFlights(sh).filter(x => efAir(x.al));
+  const rows = fl.map(x => ({ x, F: efFlight(x, f) }));
+  const cnt = s => rows.filter(r => r.F.st === s).length;
+  const wait = S.efile.filter(r => r.status === 'Waiting' && r.shift === sh && r.func === f).sort((a, b) => String(a.ts).localeCompare(String(b.ts)));
+  const kp = `<section class="kpis tk2" style="margin:0 0 14px"><div class="kpi"><b>${rows.filter(r => r.F.st !== 'na').length}</b><span>Pilot flights on this shift</span></div><div class="kpi good"><b>${cnt('green')}</b><span>Complete and accepted</span></div><div class="kpi ${wait.length ? 'warn' : ''}"><b>${wait.length}</b><span>Documents waiting for review</span></div><div class="kpi ${cnt('red') ? 'warn' : ''}"><b>${cnt('red')}</b><span>Flights needing action</span></div></section>`;
+  const tr = rows.map(({ x, F }) => { const k = fKey(x), as = (al.assign[k] || []).filter(a => a.role !== 'Shadow').map(a => sn(a.id)), w = F.docs.filter(d => d.st === 'wait');
+    return `<tr><td><span class="dot ${EF_FST[F.st][0]}" title="${esc(EF_FST[F.st][1])}" style="display:inline-block;margin:0 6px 0 0;${F.st === 'open' || F.st === 'na' ? 'background:var(--line)' : ''}"></span><b>${hhmm(x.std)}</b>${x.d ? '<small class="mut"> +1</small>' : ''}</td><td><b>${esc(fName(x))}</b><div class="mut sm">${esc(as.join(', ') || 'not allocated')}</div></td><td>${F.st === 'na' ? '<span class="tag">Cancelled / not handled</span>' : F.docs.map(efChip).join(' ')}</td>
+      <td><div class="row" style="gap:6px;flex-wrap:nowrap">${w.length ? `<button class="sm p" data-act="efRev" data-k="${esc(k)}">Review ${w.length}</button>` : ''}${F.docs.some(d => d.r) ? `<button class="sm ghost" data-act="efHist" data-k="${esc(k)}">Files</button>` : ''}<button class="sm ghost" data-act="efNew" data-k="${esc(k)}" title="File on behalf of the agent">File</button></div></td></tr>`; }).join('');
+  return `<div class="card"><h2>E-filing review <small>${esc(FUNCS[f].name)} · ${esc(SHN[sh])} ${esc(sh)} · ${esc(dLabel(S.date))}</small><span class="r"><button class="sm ghost" data-act="efJson">Download day (JSON)</button> <button class="sm p" data-act="efNew">File a document</button></span></h2>
+    <p class="mut sm" style="margin:0">Agents file each message for their flights. You check each document for quality and safety, then accept it or return it with a note. Pilot airlines: <b>${esc(E.airlines.join(', '))}</b>. Required for ${esc(f)}: set per airline in Setup. Times are UTC; due times count from STD.</p></div>
+    ${kp}
+    <div class="card"><h2>Flights</h2>${rows.length ? `<div class="scroll"><table class="stack"><thead><tr><th>STD</th><th>Flight</th><th>Documents</th><th></th></tr></thead><tbody>${tr}</tbody></table></div>` : `<div class="empty">No pilot-airline flights on this shift${(S.dfs && S.dfs.flights) ? '' : '. Load the DFS for this date in Flights & DFS'}.</div>`}
+    <p class="mut sm" style="margin:8px 0 0"><span class="tag ok">✓ accepted</span> <span class="tag am">… waiting for review</span> <span class="tag bad">✗ missing past due or returned</span> <span class="tag">not filed yet</span></p></div>
+    <div class="card"><h2>Waiting for review <small>${wait.length}</small></h2>${wait.length ? wait.map(r => `<div class="ev"><div style="flex:1"><b>${esc(r.flt)} · ${esc(r.type)}</b> · ${esc(r.rx)}Z · ${esc(r.byName)}${efLateBy(r, r.std) > 0 ? ' <span class="tag am">late</span>' : ''}<div class="sm mut" data-noar style="font-family:ui-monospace,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:60ch">${esc(r.raw.split('\n').slice(0, 3).join(' | '))}</div></div><div class="row" style="gap:6px"><button class="sm ghost" data-act="efOpen" data-id="${esc(r._id)}">Open</button><button class="sm ghost" data-act="efRet" data-id="${esc(r._id)}">Return</button><button class="sm p" data-act="efAcc" data-id="${esc(r._id)}">Accept</button></div></div>`).join('') : '<p class="mut">Nothing waiting.</p>'}</div>`;
+}
+function efListDlg(k, onlyWait) {
+  const L = S.efile.filter(r => r.fkey === k && (!onlyWait || r.status === 'Waiting')).sort((a, b) => String(b.ts).localeCompare(String(a.ts)));
+  const x = ((S.dfs && S.dfs.flights) || []).find(y => fKey(y) === k);
+  openDlg(`<h3 style="margin:0">${esc(x ? fName(x) : k.split('-')[0])} · filed documents</h3>${L.map(r => `<div class="ev"><div style="flex:1"><b>${esc(r.type)}</b> <span class="tag ${r.status === 'Accepted' ? 'ok' : r.status === 'Returned' ? 'bad' : 'am'}">${esc(r.status)}</span> · ${esc(r.rx)}Z · ${esc(r.byName)}${r.note ? `<div class="sm">${esc(r.note)}</div>` : ''}</div><div class="row" style="gap:6px"><button type="button" class="sm ghost" data-act="efOpen" data-id="${esc(r._id)}">Open</button>${!isStaff() && r.status === 'Waiting' ? `<button type="button" class="sm ghost" data-act="efRet" data-id="${esc(r._id)}">Return</button><button type="button" class="sm p" data-act="efAcc" data-id="${esc(r._id)}">Accept</button>` : ''}</div></div>`).join('') || '<p class="mut">Nothing filed.</p>'}
+    <div class="row" style="justify-content:flex-end"><button type="button" class="ghost" id="dCancel">Close</button></div>`, async () => {});
+}
+
+/* agent page: chips and a File button under each pilot flight */
+function efMine(f, func) {
+  if (!efOn() || !f.x || !efAir(f.x.al)) return '';
+  const F = efFlight(f.x, func); if (F.st === 'na') return '';
+  const ret = F.docs.filter(d => d.st === 'ret');
+  return `<div class="sm" style="margin-top:4px">E-file: ${F.docs.map(efChip).join(' ')}</div>${ret.map(d => `<div class="sm warnt">↩ ${esc(d.t)} returned by ${esc(d.r.revBy)}: ${esc(d.r.note || '')}. Correct it and file again.</div>`).join('')}`;
+}
+const efBtn = f => efOn() && f.x && efAir(f.x.al) ? `<button class="sm p" data-act="efNew" data-k="${esc(f.k)}">File document</button><button class="sm ghost" data-act="efHist" data-k="${esc(f.k)}">My files</button>` : '';
+
+/* admin setup */
+function efSetupCard() {
+  if (!isAdmin()) return '';
+  const E = EF(), types = Object.keys(EF_T).filter(t => t !== 'OTHER');
+  const pool = FL.flatMap(fn => staffOf(fn).filter(s => !isSup(s) && !isEx(s.id)).map(s => ({ ...s, fn }))).sort((a, b) => a.fn.localeCompare(b.fn) || a.name.localeCompare(b.name));
+  const chosen = pool.filter(s => E.agents.includes(s.id));
+  const reqRow = al => FL.map(fn => `<td>${types.filter(t => EF_FN[t] === fn).map(t => `<label class="ck sm" style="display:inline-flex;margin-inline-end:8px"><input type="checkbox" class="efq" data-al="${esc(al)}" data-f="${fn}" data-t="${t}" ${efReq(al, fn).includes(t) ? 'checked' : ''}> ${esc(t)}</label>`).join('')}</td>`).join('');
+  return `<form class="card" id="efSetF"><h2>Part 3 · E-filing pilot <small>${E.on ? 'on' : 'off'}${E.start ? ' · started ' + esc(fmtD(E.start)) : ''}</small><span class="r"><button type="button" class="sm ${E.on ? 'ghost' : 'p'}" data-act="efOnOff">${E.on ? 'Turn the pilot off' : 'Turn the pilot on'}</button></span></h2>
+    <p class="mut sm" style="margin:0 0 10px">Planned after phase 2 (staff access). Pilot agents file each message for their flights (paste or drop); supervisors review them in E-filing. Only the agents ticked below can sign in while staff logins (phase 2) stay off. File message text only, never passenger lists.</p>
+    <div class="fg"><div class="f"><label for="efAir">Pilot airlines (codes, comma separated)</label><input id="efAir" value="${esc(E.airlines.join(', '))}"></div></div>
+    <h2 style="margin-top:12px;font-size:16px">Required documents per airline <small>ticked = required on every flight; others can still be filed</small></h2>
+    <div class="scroll"><table class="stack"><thead><tr><th>Airline</th><th>LC</th><th>FIC</th></tr></thead><tbody>${E.airlines.map(al => `<tr><td><b>${esc(al)}</b></td>${reqRow(al)}</tr>`).join('')}</tbody></table></div>
+    <h2 style="margin-top:12px;font-size:16px">Due times <small>minutes after STD (negative = before STD)</small></h2>
+    <div class="fg">${types.map(t => `<div class="f"><label for="efd-${t}">${esc(t)} · ${esc(EF_T[t])}</label><input id="efd-${t}" class="efd" data-t="${t}" type="number" step="5" value="${esc(E.due[t])}"></div>`).join('')}</div>
+    <h2 style="margin-top:12px;font-size:16px">Pilot agents <small>${chosen.length} chosen</small></h2>
+    <div class="scroll" style="max-height:36vh"><table class="stack"><thead><tr><th>Pilot</th><th>Staff</th><th>Function</th><th>Login</th><th></th></tr></thead><tbody>${pool.map(s => { const u = S.users[s.id], on = E.agents.includes(s.id); return `<tr><td><input type="checkbox" class="efa" data-id="${esc(s.id)}" ${on ? 'checked' : ''} aria-label="Pilot agent ${esc(s.name)}"></td><td>${esc(s.name)} <span class="mut sm">${esc(s.id)}</span></td><td>${esc(s.fn)}</td><td>${u ? (u.active === false ? '<span class="tag bad">Disabled</span>' : `<span class="tag g">Active</span>${u.role !== 'staff' ? ' <span class="tag">' + esc(u.role) + '</span>' : ''}`) : '<span class="mut">No login</span>'}</td><td>${on && (!u || u.role === 'staff') ? `<button type="button" class="sm ${u ? 'ghost' : 'p'}" data-act="efPw" data-u="${esc(s.id)}" data-n="${esc(s.name)}" data-f="${esc(s.fn)}">${u ? 'Reset password' : 'Create login'}</button>` : ''}</td></tr>`; }).join('')}</tbody></table></div>
+    <div class="row" style="margin-top:10px"><button class="p">Save pilot settings</button></div></form>`;
+}
+async function efSaveSet(extra) {
+  const E = EF(), cur = S.efSet || {};
+  const doc = { on: E.on, airlines: E.airlines, agents: E.agents, base: E.base, req: E.req, due: E.due, ...cur, ...extra, by: me(), at: nowStamp() };
+  delete doc._id; S.efSet = doc; await Store.set('settings/efile', doc);
+}
+
+/* admin analytics: pilot measures over the chosen period */
+function efStats(D) {
+  const E = EF(), recs = D.efile || [], N = NAMES();
+  const last = {}; recs.forEach(r => { const k = `${r.date}|${r.fkey}|${r.type}`; if (!last[k] || String(r.ts) > String(last[k].ts)) last[k] = r; });
+  const fn = {}; FL.forEach(f => fn[f] = { flights: 0, complete: 0, filedAll: 0, reviewed: 0, docs: 0 });
+  const start = E.start || '9999', seen = {}; /* flights handled since the pilot started: keys of the saved allocations (FIC counts the same flights) */
+  D.alloc.forEach(a => { if (a.imp || !a.date || a.date < start) return; Object.keys(a.assign || {}).forEach(k => { if (!E.airlines.includes(k.slice(0, 2))) return; const id = a.date + '|' + k; if (/CANX|XXLD/.test((a.fst || {})[k] || '')) seen[id] = 'x'; else if (!seen[id]) seen[id] = 1; }); });
+  Object.entries(seen).forEach(([id, v]) => { if (v === 'x') return; const [date, k] = id.split('|'), al = k.slice(0, 2);
+    FL.forEach(f => { const req = efReq(al, f); if (!req.length) return; const ds = req.map(t => last[`${date}|${k}|${t}`]); const R = fn[f]; R.flights++; if (ds.every(Boolean)) R.filedAll++; if (ds.every(d => d && d.status === 'Accepted')) R.complete++; if (ds.every(d => d && d.status !== 'Waiting')) R.reviewed++; }); });
+  const L = Object.values(last); let onTime = 0; L.forEach(r => { if (efLateBy(r, r.std) <= 0) onTime++; if (fn[r.func]) fn[r.func].docs++; });
+  const ag = {}; recs.forEach(r => { const a = ag[r.by] = ag[r.by] || { name: N[r.by] || r.byName || r.by, id: r.by, filed: 0, late: 0, ret: 0, acc: 0 }; a.filed++; if (efLateBy(r, r.std) > 0) a.late++; if (r.status === 'Returned') a.ret++; if (r.status === 'Accepted') a.acc++; });
+  return { fn, docs: L.length, onTime, returned: recs.filter(r => r.status === 'Returned').length, all: recs.length, agents: Object.values(ag).sort((a, b) => b.filed - a.filed) };
+}
+function efKpi(D) {
+  const s = efStats(D), pc = (a, b) => b ? Math.round(a * 100 / b) + '%' : '-', tot = k => FL.reduce((n, f) => n + s.fn[f][k], 0);
+  return `<section class="kpis tk2" style="margin:0 0 14px"><div class="kpi ${tot('flights') && tot('filedAll') / tot('flights') >= .95 ? 'good' : 'warn'}"><b>${pc(tot('filedAll'), tot('flights'))}</b><span>Flights with every required document (target 95%)</span></div><div class="kpi ${s.docs && s.onTime / s.docs >= .9 ? 'good' : 'warn'}"><b>${pc(s.onTime, s.docs)}</b><span>Documents filed by their due time (target 90%)</span></div><div class="kpi ${tot('flights') && tot('reviewed') / tot('flights') >= .95 ? 'good' : 'warn'}"><b>${pc(tot('reviewed'), tot('flights'))}</b><span>Flights fully reviewed (target 95%)</span></div><div class="kpi"><b>${s.returned}</b><span>Documents returned for correction</span></div></section>
+    <div class="grid g2" style="margin-top:0"><div class="card"><h2>By function</h2><table class="stack"><thead><tr><th>Function</th><th>Pilot flights</th><th>All filed</th><th>Complete (accepted)</th><th>Reviewed</th></tr></thead><tbody>${FL.map(f => { const R = s.fn[f]; return `<tr><td><b>${esc(f)}</b></td><td>${R.flights}</td><td>${R.filedAll} · ${pc(R.filedAll, R.flights)}</td><td>${R.complete} · ${pc(R.complete, R.flights)}</td><td>${pc(R.reviewed, R.flights)}</td></tr>`; }).join('')}</tbody></table><p class="mut sm">Pilot flights = allocated flights of the pilot airlines from the pilot start (${esc(EF().start ? fmtD(EF().start) : 'not started')}), without cancelled or not-handled ones. Airlines: ${esc(EF().airlines.join(', '))}.</p></div>
+    <div class="card"><h2>By agent <small>${s.agents.length}</small></h2>${s.agents.length ? `<div class="scroll" style="max-height:44vh"><table class="stack"><thead><tr><th>Filed by</th><th>Documents</th><th>Late</th><th>Returned</th><th>Accepted</th></tr></thead><tbody>${s.agents.map(a => `<tr><td>${esc(a.name)}</td><td>${a.filed}</td><td>${a.late}</td><td>${a.ret}</td><td>${a.acc}</td></tr>`).join('')}</tbody></table></div>` : '<p class="mut">Nothing filed in this period yet.</p>'}</div></div>`;
+}
+
+/* data */
+const _subscribeEf = subscribe;
+subscribe = function () { _subscribeEf(); Store.watchQuery('efile', 'date', S.date, d => { S.efile = d; render(); }); Store.watchDoc('settings/efile', d => { S.efSet = d || null; render(); }); };
+
+/* actions */
+document.addEventListener('click', async ev => {
+  const b = ev.target.closest('[data-act]'); if (!b || !/^ef[A-Z]/.test(b.dataset.act || '')) return;
+  const a = b.dataset.act, id = b.dataset.id, d = $('#dlg');
+  try {
+    if (a === 'efNew') { efFileDlg(b.dataset.k || ''); return; }
+    if (a === 'efOpen') { efViewDlg(id); return; }
+    if (a === 'efRev') { efListDlg(b.dataset.k, true); return; }
+    if (a === 'efHist') { efListDlg(b.dataset.k, false); return; }
+    if (a === 'efAcc') { const r = S.efile.find(x => x._id === id); if (!r) return; const { _id, ...n } = r; await Store.set('efile/' + id, { ...n, status: 'Accepted', revBy: me() || SESSION.name, revAt: nowStamp(), note: '' }); toast(`${r.type} ${r.flt} accepted`); if (d.open) d.close(); return; }
+    if (a === 'efRet') { const r = S.efile.find(x => x._id === id); if (!r) return; if (d.open) d.close();
+      fDlg(`Return ${r.type} · ${r.flt} to ${r.byName}`, [{ k: 'note', label: 'What must be corrected', type: 'textarea', req: 1, ph: 'e.g. wrong off-block time, MVT shows 0742 but actual was 0752' }], async v => { const { _id, ...n } = r; await Store.set('efile/' + id, { ...n, status: 'Returned', revBy: me() || SESSION.name, revAt: nowStamp(), note: v.note }); toast('Returned to the agent'); }, { ok: 'Return' }); return; }
+    if (a === 'efDel') { await Store.del('efile/' + id); toast('Deleted'); if (d.open) d.close(); return; }
+    if (a === 'efJson') { await save(`SGS_efile_${S.date}.json`, JSON.stringify({ date: S.date, airlines: EF().airlines, records: S.efile.map(({ _id, ...r }) => ({ id: _id, ...r })) }, null, 1)); return; }
+    if (a === 'efOnOff') { await efSaveSet({ on: !efOn(), ...(!efOn() && !EF().start ? { start: S.date > todayISO() ? S.date : todayISO() } : {}) }); toast(efOn() ? 'E-filing pilot on' : 'E-filing pilot off'); render(); return; }
+    if (a === 'efPw') { const pw = randPw(), em = emailOf(b.dataset.u); await setPassword(b.dataset.u, { role: 'staff', name: b.dataset.n, func: b.dataset.f, email: em, active: true }, pw, true); sendPwDlg(b.dataset.n, em, pw); return; }
+  } catch (e) { toast('Not saved: ' + (e.message || e)); }
+});
+document.addEventListener('submit', async ev => {
+  if (!ev.target || ev.target.id !== 'efSetF') return; ev.preventDefault();
+  try {
+    const airlines = [...new Set($('#efAir').value.toUpperCase().split(/[\s,;]+/).filter(x => /^[A-Z0-9]{2}$/.test(x)))];
+    const req = {}; airlines.forEach(al => { req[al] = { LC: [], FIC: [] }; });
+    document.querySelectorAll('.efq').forEach(c => { if (c.checked && req[c.dataset.al]) req[c.dataset.al][c.dataset.f].push(c.dataset.t); });
+    airlines.forEach(al => { if (!document.querySelector(`.efq[data-al="${al}"]`)) req[al] = { ...EF().base }; });
+    const due = {}; document.querySelectorAll('.efd').forEach(i => { due[i.dataset.t] = +i.value || 0; });
+    const agents = [...document.querySelectorAll('.efa')].filter(c => c.checked).map(c => c.dataset.id);
+    await efSaveSet({ airlines, req, due, agents }); toast('Pilot settings saved'); render();
+  } catch (e) { toast('Not saved: ' + (e.message || e)); }
+});
+
+/* wire in */
+VIEWS.efile = () => vEfile();
+const _setupEf = VIEWS.setup; VIEWS.setup = () => { const h = _setupEf(); return isAdmin() ? h + efSetupCard() : h; };
+const _shiftEf = VIEWS.shift; VIEWS.shift = () => { const n = efOn() ? S.efile.filter(r => r.status === 'Waiting' && r.shift === S.shift && r.func === S.func).length : 0; return (n && !isStaff() ? `<div class="banner" style="margin-bottom:12px">🗂 ${n} e-filed document(s) waiting for your review on this shift. <a href="#efile">Open E-filing</a></div>` : '') + _shiftEf(); };
+for (const k of Object.keys(VIEWS)) { const f0 = VIEWS[k]; VIEWS[k] = () => { const ne = $('#navE'); if (ne) ne.hidden = !(efOn() || isAdmin()); return f0(); }; }
+
+/* ---------- data storage (GitHub Pages version): keep the current month + 3 in Supabase, archive older months to a file ---------- */
+const KEEP_MONTHS = 3;
+function storageCard() {
+  if (!isAdmin() || !AUTH) return '';
+  const cut = addMonths(todayISO().slice(0, 7), -KEEP_MONTHS);
+  const na = Object.values(S.users).filter(u => u.noAccount && u.active !== false);
+  return `${na.length ? `<div class="card"><h2>Accounts to create <small>${na.length}</small><span class="r"><button class="p sm" data-act="dsAcc">Create their logins now</button></span></h2><p class="mut sm" style="margin:0">${esc(na.map(u => u.name).join(', '))}. Each gets a temporary password, shown once, to send privately on Teams. They choose their own at the first sign-in.</p></div>` : ''}<div class="card"><h2>Data storage <small>Supabase</small></h2><p class="mut sm" style="margin:0 0 10px">The database keeps the current month and the ${KEEP_MONTHS} months before it (from ${esc(fmtD(cut + '-01').slice(2))}). Archive saves every older record to one file on your PC or OneDrive, then removes it from the database. Import loads a data file back, for example an archive you want to look at again in Admin analytics.</p>
+    <div class="row"><button class="p" data-act="dsArch">Archive months before ${esc(fmtD(cut + '-01').slice(2))}</button><label class="sm" style="display:inline-flex"><input type="file" id="dsImp" accept=".json" hidden><span class="ghost" style="border:1px solid var(--line);border-radius:8px;padding:9px 14px;cursor:pointer">Import a data file</span></label></div></div>`;
+}
+document.addEventListener('click', async ev => {
+  const b = ev.target.closest('[data-act="dsAcc"]'); if (!b || !isAdmin() || !AUTH) return; b.disabled = true;
+  const out = []; try { for (const u of Object.values(S.users).filter(x => x.noAccount && x.active !== false)) { const pw = randPw(); const { _id, noAccount, ...base } = u; await setPassword(u.user, base, pw, true); out.push({ name: u.name, email: authEmail(u.user), pw }); } } catch (e) { toast('Stopped: ' + (e.message || e)); }
+  b.disabled = false; if (out.length) pwListDlg(out);
+});
+document.addEventListener('click', async ev => {
+  const b = ev.target.closest('[data-act="dsArch"]'); if (!b || !isAdmin() || !AUTH) return;
+  try {
+    const cut = addMonths(todayISO().slice(0, 7), -KEEP_MONTHS); b.disabled = true; toast('Reading old records…');
+    const rows = await Store.db.olderThan(cut); b.disabled = false;
+    if (!rows.length) return toast('Nothing older than ' + cut + ' to archive');
+    const months = [...new Set(rows.map(r => r.data.month))].sort(), name = `SGS_shift_archive_${months[0]}_to_${months[months.length - 1]}.json`;
+    await dl.save({ filename: name, data: JSON.stringify({ app: 'sgs-shift', kind: 'archive', made: nowStamp(), months, records: rows }) });
+    openDlg(`<h3 style="margin:0">Remove ${rows.length} archived records?</h3><p class="sm">The file <b>${esc(name)}</b> was saved to your Downloads (${esc(months.join(', '))}). Check it is there and keep it on your PC or OneDrive. Then remove these records from the database. You can import the file again at any time.</p><div class="row" style="justify-content:flex-end"><button type="button" class="ghost" id="dCancel">Keep them for now</button><button class="p">Remove from database</button></div>`, async () => { await Store.db.bulkDel(rows); toast(rows.length + ' records archived'); });
+  } catch (e) { b.disabled = false; toast('Archive failed: ' + (e.message || e)); }
+});
+document.addEventListener('change', async ev => {
+  if (!ev.target || ev.target.id !== 'dsImp' || !isAdmin() || !AUTH) return;
+  const fi = ev.target.files[0]; if (!fi) return;
+  try { const j = JSON.parse(await fi.text()), rows = (j.records || []).filter(r => r && r.coll && r.id && r.data && !(r.coll === 'users' && (r.data.hash || r.data.role === 'admin')));
+    if (!rows.length) return toast('No records in this file');
+    openDlg(`<h3 style="margin:0">Import ${rows.length} records?</h3><p class="sm">From ${esc(fi.name)}${j.months ? ' · ' + esc(j.months.join(', ')) : ''}. Records with the same key are replaced. Passwords are never imported.</p><div class="row" style="justify-content:flex-end"><button type="button" class="ghost" id="dCancel">Cancel</button><button class="p">Import</button></div>`, async () => { toast('Importing…'); await Store.db.bulkPut(rows); Hist.idx = null; Hist.m = {}; Hist.p = {}; toast(rows.length + ' records imported'); subscribe(); });
+  } catch (e) { toast('Not a data file: ' + (e.message || e)); } finally { ev.target.value = ''; }
+});
+{ const _setupDs = VIEWS.setup; VIEWS.setup = () => { const h = _setupDs(); return isAdmin() ? h + storageCard() : h; }; }
+
+/* GitHub Pages version: the excluded-staff list and admin names live in the database (settings/private), not in the public code */
+if (window.SGS_CFG && SGS_CFG.url) { const _subPriv = subscribe; subscribe = function () { _subPriv(); if (AUTH && SESSION) Store.watchDoc('settings/private', d => { if (d) { (d.excl || []).forEach(x => EXCL.add(String(x))); if (d.admins) ADMINS.splice(0, ADMINS.length, ...d.admins); } render(); }); }; }
+
+/* ---------- INFORM duty codes reference (Rosters page) ---------- */
+function informCard() {
+  const g = k => INFORM.filter(r => r[4] === k);
+  const tbl = L => `<table class="stack"><thead><tr><th>Code</th><th>Time (LT)</th><th>Hours</th><th>OT h</th><th>Shift</th></tr></thead><tbody>${L.map(r => `<tr><td><b>${esc(r[0])}</b></td><td>${esc(r[1].slice(0, 2) + ':' + r[1].slice(2, 4) + '–' + r[1].slice(5, 7) + ':' + r[1].slice(7, 9))}</td><td>${esc(r[2])}</td><td>${esc(r[3] || 0)}</td><td>${esc(letter(r[0]) || '-')}</td></tr>`).join('')}</tbody></table>`;
+  return `<details class="card" style="margin-top:12px"><summary><b>Duty codes reference (INFORM)</b> <span class="mut sm">${INFORM.length} codes · used to place every code on shift A, B or C</span></summary>
+  <p class="mut sm">A, B and C follow the code letter; other codes go by start time (03:00–10:59 A, 11:00–18:59 B, else C). Long duties that cover 3 hours or more of the next shift also show there, marked "cont.". Off codes: R, RR, V, TR, SL, OFF.</p>
+  <div class="grid g3">${['E', 'S', 'O'].map(k => `<div><h3 style="margin:6px 0">${esc(INF_G[k])} <small class="mut">${g(k).length}</small></h3><div class="scroll" style="max-height:420px">${tbl(g(k))}</div></div>`).join('')}</div></details>`;
+}
+{ const _rosInf = VIEWS.roster; VIEWS.roster = () => _rosInf() + (rMode === 'DM' ? '' : informCard()); }
+
+/* ---------- Live user tracker (admin only) ---------- */
+const PR = { list: [], t: null, since: null };
+const prKey = () => SESSION ? String(SESSION.role === 'admin' ? 'admin-' + SESSION.name : SESSION.user).replace(/[^A-Za-z0-9_-]+/g, '_').slice(0, 60) : '';
+const prDev = () => { const u = navigator.userAgent || ''; return /iPad|Tablet/i.test(u) ? 'Tablet' : /Mobi|Android|iPhone/i.test(u) ? 'Phone' : 'Computer'; };
+async function prBeat(leaving) {
+  if (!SESSION) return; const k = prKey(); if (!k) return;
+  if (!PR.since) PR.since = Date.now();
+  const d = { kind: 'p', user: SESSION.user, name: SESSION.name || SESSION.user, role: SESSION.role, func: SESSION.func || '', view: leaving ? '' : view, away: !!document.hidden, dev: prDev(), since: PR.since, at: Date.now(), out: !!leaving, date: todayISO() };
+  try { await Store.rawSet('presence/' + k, d); } catch (e) {}
+}
+function prStart() { clearInterval(PR.t); PR.since = null; PR.k = prKey(); prBeat(); PR.t = setInterval(() => prBeat(), 60000); }
+setInterval(() => { const k = SESSION ? prKey() : ''; if (k !== (PR.k || '')) { if (k) prStart(); else { clearInterval(PR.t); PR.k = ''; } } }, 3000);
+document.addEventListener('visibilitychange', () => prBeat());
+window.addEventListener('hashchange', () => setTimeout(() => prBeat(), 50));
+window.addEventListener('pagehide', () => prBeat(true));
+const _subscribePr = subscribe;
+subscribe = function () { _subscribePr(); Store.watchQuery('presence', 'kind', 'p', d => { PR.list = d; if (isAdmin() && view === 'kpi') render(); }); };
+const _signOutPr = signOut;
+signOut = function () { clearInterval(PR.t); PR.k = ''; const p = SESSION ? prBeat(true) : null; Promise.resolve(p).finally(() => _signOutPr()); };
+const PR_VIEW = { shift: 'My shift', flights: 'Flights & DFS', roster: 'Rosters', training: 'LC training', audit: 'Audit', exports: 'Reports & email', setup: 'Setup', log: 'Change log', kpi: 'Admin analytics', me: 'My page', efile: 'E-filing' };
+const prAgo = ms => { const m = Math.round((Date.now() - ms) / 60000); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 1440 ? Math.floor(m / 60) + ' h ' + (m % 60) + ' min ago' : Math.floor(m / 1440) + ' d ago'; };
+function prCard() {
+  if (!isAdmin()) return '';
+  const now = Date.now(), L = PR.list.filter(p => p.at).sort((a, b) => b.at - a.at);
+  const on = L.filter(p => !p.out && now - p.at < 150000), on1 = new Set(on.map(p => p._id));
+  const td = L.filter(p => !on1.has(p._id) && p.date === todayISO()), old = L.filter(p => !on1.has(p._id) && p.date !== todayISO() && now - p.at < 7 * 864e5);
+  const who = p => `<b>${esc(p.name)}</b> <span class="mut sm">${p.role === 'admin' ? 'admin' : esc((p.func ? p.func + ' ' : '') + (p.role === 'staff' ? 'staff' : 'supervisor'))}</span>`;
+  const rows = (A, live) => A.length ? `<div class="scroll"><table><thead><tr><th>Who</th><th>${live ? 'Now on' : 'Last page'}</th><th>Device</th><th>${live ? 'Signed in' : 'Last seen'}</th></tr></thead><tbody>${A.map(p => `<tr><td>${live ? `<span title="${p.away ? 'App open in the background' : 'Active'}" style="display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;background:${p.away ? '#e0a100' : '#1a9e4b'}"></span>` : ''}${who(p)}</td><td>${esc(PR_VIEW[p.view] || p.view || '-')}${live && p.away ? ' <span class="mut sm">(in background)</span>' : ''}</td><td>${esc(p.dev || '')}</td><td>${live ? (p.since ? prAgo(p.since) : '') : prAgo(p.at)}</td></tr>`).join('')}</tbody></table></div>` : '';
+  return `<div class="card"><h2>Who is using the system <small>live · admins only</small></h2>
+  <p style="margin:4px 0 8px"><b>${on.length}</b> online now${on.length ? '' : ' <span class="mut sm">(no one else is signed in)</span>'}</p>${rows(on, 1)}
+  ${td.length ? `<h3 style="margin:14px 0 6px">Earlier today (${td.length})</h3>${rows(td)}` : ''}
+  ${old.length ? `<details style="margin-top:10px"><summary>Last 7 days (${old.length})</summary>${rows(old)}</details>` : ''}
+  <p class="mut sm" style="margin:8px 0 0">Green = using the app now. Amber = app open in the background. A person drops off about 2 minutes after closing the app.</p></div>`;
+}
+{ const _kpiPr = VIEWS.kpi; VIEWS.kpi = () => isAdmin() ? prCard() + _kpiPr() : _kpiPr(); }
+setInterval(() => { if (isAdmin() && view === 'kpi' && SESSION) render(); }, 60000);
+
+/* ---------- Arabic interface (UI only; reports, names and data stay as entered) ---------- */
+const LANG = (() => { try { return localStorage.getItem('sgs-lang') || 'en'; } catch (e) { return 'en'; } })();
+const AR = {"(imported from email)": "(مستورد من البريد)", "+ Staff": "+ موظف", ": (removed)": ": (محذوف)", "A · Morning": "A · الصباحية", "B · Afternoon": "B · المسائية", "C · Night": "C · الليلية", "Account": "الحساب", "Acting shift supervisor": "مشرف المناوبة بالإنابة", "Action taken / coaching": "الإجراء المتخذ / التوجيه", "Active": "نشط", "Add LC part": "إضافة جزء LC", "Add another supervisor": "إضافة مشرف آخر", "Add delay": "إضافة تأخير", "Add delay · FIC part": "إضافة تأخير · جزء FIC", "Add delay · LC part": "إضافة تأخير · جزء LC", "Add event": "إضافة حدث", "Add flight": "إضافة رحلة", "Add item": "إضافة عنصر", "Add overtime": "إضافة عمل إضافي", "Add record": "إضافة سجل", "Add staff from another shift (extension or OT)": "إضافة موظف من مناوبة أخرى (تمديد أو عمل إضافي)", "Admin": "المسؤول", "Admin analytics": "تحليلات الإدارة", "Admin · admin": "المسؤول · admin", "Agent": "الموظف", "Aircraft on ground, diversions, open issues": "طائرات متوقفة، تحويلات، مسائل مفتوحة", "Airline": "شركة الطيران", "Airline complaints": "شكاوى شركات الطيران", "Airline weights": "أوزان شركات الطيران", "Airline-specific procedure (AHM / airline manual)": "إجراء خاص بشركة الطيران (AHM / دليل الشركة)", "All groups / teams": "كل المجموعات / الفرق", "All ops normal": "كل العمليات طبيعية", "All present.": "الجميع حاضرون.", "Allocate flights": "توزيع الرحلات", "Allocated": "موزّع", "Anything the admin should know (optional)": "أي شيء يجب أن يعرفه المسؤول (اختياري)", "Apron {0}": "الساحة {0}", "As sup": "كمشرف", "Attendance": "الحضور", "Attendance & OT": "الحضور والعمل الإضافي", "Attendance duty report": "تقرير حضور المناوبة", "Attendance entries": "قيود الحضور", "Attendance · {0}": "الحضور · {0}", "Audited by": "تم التدقيق بواسطة", "Audits": "التدقيقات", "Audits done today with findings and actions": "تدقيقات اليوم مع الملاحظات والإجراءات", "Audits on {0}": "التدقيقات في {0}", "Auto-allocate the rest": "توزيع الباقي تلقائياً", "Built from every saved allocation (LC and FIC), shift record, delay, flight issue, audit, overtime, attendance, shift-lead change and the change log in the period. Cancelled and not-handled flights are skipped.": "مبني من كل توزيع محفوظ (LC وFIC) وسجل مناوبة وتأخير وملاحظة رحلة وتدقيق وعمل إضافي وحضور وتغيير قيادة المناوبة وسجل التغييرات في الفترة. الرحلات الملغاة وغير المخدومة مستثناة.", "Cancel": "إلغاء", "Cancelled": "ملغاة", "Cargo only": "شحن فقط", "Certificate": "الشهادة", "Change": "تغيير", "Change log": "سجل التغييرات", "Change password": "تغيير كلمة المرور", "Change the supervisor or TRC duty manager, or add a second supervisor": "تغيير المشرف أو مدير المناوبة TRC، أو إضافة مشرف ثانٍ", "Changed by": "غيّره", "Changes made": "التغييرات المُجراة", "Chargeable SGS": "على حساب SGS", "Chargeable on SGS": "على حساب SGS", "Choose…": "اختر…", "Clear": "مسح", "Code": "الرمز", "Confirm all items checked": "تأكيد فحص كل العناصر", "Confirmed by (SGS)": "أكّده (SGS)", "Contact": "التواصل", "Copy": "نسخ", "Copy as WhatsApp text": "نسخ كنص واتساب", "Copy email text": "نسخ نص البريد", "Copy yesterday": "نسخ الأمس", "Counts come from the name each entry was saved under. \"Changes made\" counts entries in the change log (admin and supervisor accounts).": "الأعداد مأخوذة من الاسم الذي حُفظ به كل قيد. \"التغييرات المُجراة\" تعدّ قيود سجل التغييرات (حسابات المسؤول والمشرفين).", "Create account": "إنشاء حساب", "Custom": "مخصص", "DG exp {0}": "DG ينتهي {0}", "DG expired": "DG منتهية", "Daily flight schedule (DFS) · {0}": "جدول الرحلات اليومي (DFS) · {0}", "Daily shift report · LC + FIC": "تقرير المناوبة اليومي · LC + FIC", "Damaged": "تالف", "Date": "التاريخ", "Dates are expiry dates. LIMITLESS, User (system user) and licence numbers (JEDR…) count as valid. Red = expired, amber = within {0} days.": "التواريخ هي تواريخ الانتهاء. LIMITLESS وUser (مستخدم النظام) وأرقام الرخص (JEDR…) تُعد سارية. الأحمر = منتهية، الكهرماني = خلال {0} يوماً.", "Days": "الأيام", "Delay code(s)": "رمز (رموز) التأخير", "Delay given by (airline)": "التأخير من (شركة الطيران)", "Delay time": "مدة التأخير", "Delays": "التأخيرات", "Delays logged": "التأخيرات المسجلة", "Delegated as supervisor (duty)": "مكلّف كمشرف (مهمة)", "Delegations & changes": "التكليفات والتغييرات", "Delegations, replacements and second supervisors": "التكليفات والبدلاء والمشرفون الثانيون", "Delivered late": "سُلّم متأخراً", "Delivered on time": "سُلّم في الوقت", "Dest": "الوجهة", "Device or vehicle": "جهاز أو مركبة", "Devices and vehicles": "الأجهزة والمركبات", "Devices and vehicles not confirmed yet": "لم يتم تأكيد الأجهزة والمركبات بعد", "Documents complete (loadsheet, LIR, NOTOC, FLIR)": "اكتمال المستندات (loadsheet، LIR، NOTOC، FLIR)", "Download (.xlsx)": "تنزيل (.xlsx)", "Download Excel": "تنزيل Excel", "Download Excel (.xlsx)": "تنزيل Excel (.xlsx)", "Download print-ready (.html → PDF)": "تنزيل نسخة للطباعة (.html ← PDF)", "Due within {0} days": "مستحقة خلال {0} يوماً", "Duties": "المهام", "Duty managers · reference": "مدراء المناوبة · للاطلاع", "Duty: flights": "المهمة: رحلات", "Each shift:": "كل مناوبة:", "Each supervisor gets their own password. Everything they enter is signed with their name and kept in the change log. Create account makes a random password and shows it once: pass it to the supervisor privately. Reset makes a new one and the old one stops working.": "لكل مشرف كلمة مرور خاصة. كل ما يدخله يُوقّع باسمه ويُحفظ في سجل التغييرات. \"إنشاء حساب\" يولّد كلمة مرور عشوائية ويعرضها مرة واحدة: سلّمها للمشرف بشكل خاص. \"إعادة تعيين\" تنشئ كلمة جديدة وتوقف القديمة.", "Edit": "تعديل", "Email": "البريد", "Email app": "تطبيق البريد", "Email lists": "قوائم البريد", "Email to: no list set yet (add one in": "البريد إلى: لا توجد قائمة بعد (أضفها في", "End of day:": "نهاية اليوم:", "Enter the FIC part. If LC already logged this flight, your part is added to the same record.": "أدخل جزء FIC. إذا سجّل LC هذه الرحلة، يُضاف جزؤك إلى نفس السجل.", "Enter the LC part. If FIC already logged this flight, your part is added to the same record.": "أدخل جزء LC. إذا سجّل FIC هذه الرحلة، يُضاف جزؤك إلى نفس السجل.", "Events": "الأحداث", "Excuses": "الاستئذانات", "Expire within {0} days": "تنتهي خلال {0} يوماً", "Expired": "منتهية", "Expired and due": "المنتهية والمستحقة", "Expired {0}": "انتهت {0}", "Expired {0} d ago": "انتهت منذ {0} يوم", "Expiry": "الانتهاء", "Export .xlsx": "تصدير .xlsx", "Extension to cover next shift": "تمديد لتغطية المناوبة التالية", "FAL Load Control": "مراقبة التحميل FAL", "FIC OAL": "FIC OAL", "{0} roster": "جدول {0}", "{0} roster · {1}": "جدول {0} · {1}", "{0} · {1} · {2}": "{0} · {1} · {2}", "{0} · flights": "{0} · الرحلات", "FIC part": "جزء FIC", "FIC report to": "تقرير FIC إلى", "FIC supervisor": "مشرف FIC", "Familiar with": "على دراية بـ", "Filed and archived as per GOM": "مُصنّف ومؤرشف حسب GOM", "Final delay code in FIDS": "رمز التأخير النهائي في FIDS", "Finding": "الملاحظة", "Flight": "الرحلة", "Flight (if any)": "الرحلة (إن وجدت)", "Flight allocation is done by Load Control. FIC uploads or corrects the DFS here; FIC positions are set on": "توزيع الرحلات تقوم به مراقبة التحميل. يرفع FIC جدول DFS أو يصححه هنا؛ ومواقع FIC تُحدد في", "Flight delay": "تأخير رحلة", "Flight issues": "ملاحظات الرحلات", "Flight issues and supervisor actions": "ملاحظات الرحلات وإجراءات المشرف", "Flight line (can be allocated flights)": "خط رحلات (يمكن توزيع رحلات له)", "Flight number": "رقم الرحلة", "Flight pts": "نقاط الرحلات", "Flight status": "حالة الرحلة", "Flight status: OPS operating, CANX cancelled, CGO cargo only, XXLD not handled": "حالة الرحلة: OPS تشغيل، CANX ملغاة، CGO شحن فقط، XXLD غير مخدومة", "Flight transfers and line moves": "نقل الرحلات وخطوط العمل", "Flights": "الرحلات", "Flights & DFS": "الرحلات وDFS", "Forgot your password": "نسيت كلمة المرور", "Forgot your password?": "نسيت كلمة المرور؟", "From": "من", "From the LC training record. Shown here for supervisors only, not in the shared allocation.": "من سجل تدريب LC. يظهر هنا للمشرفين فقط، وليس في التوزيع المشترك.", "From the LC training record (updated {0} {1}). Upload a new training log in LC training after renewals.": "من سجل تدريب LC (تحديث {0} {1}). ارفع سجل تدريب جديداً في تدريب LC بعد التجديدات.", "Function": "الوظيفة", "GOM Load Control chapter and latest revision": "فصل مراقبة التحميل في GOM وآخر مراجعة", "Hajj terminal": "صالة الحجاج", "Hajj terminal {0}": "صالة الحجاج {0}", "Half year": "نصف سنة", "Hand over": "التسليم", "Handed over": "تم التسليم", "Handover notes for {0}": "ملاحظات التسليم إلى {0}", "Highest workload": "أعلى عبء عمل", "How data flows": "كيف تنتقل البيانات", "I have taken over from {0}": "استلمت من {0}", "Irregular ops (diversion, airport hold)": "عمليات غير اعتيادية (تحويل، توقف المطار)", "Issues": "الملاحظات", "Issues & actions": "الملاحظات والإجراءات", "Issues reported": "الملاحظات المبلّغ عنها", "Item": "العنصر", "KPI score": "درجة KPI", "LC & FIC Shift System · JED": "نظام مناوبات LC وFIC · جدة", "LC and FIC attendance issues, per shift": "ملاحظات حضور LC وFIC لكل مناوبة", "LC and FIC overtime, per shift, with who entered it": "العمل الإضافي لـ LC وFIC لكل مناوبة، مع من أدخله", "LC enters who gave the delay, who confirmed it from SGS and whether the MVT was sent. FIC enters the final FIDS code and text and whether it is chargeable on SGS. Both parts sit on the same record.": "يدخل LC من أعطى التأخير ومن أكّده من SGS وهل أُرسلت رسالة MVT. ويدخل FIC رمز FIDS النهائي ونصه وهل هو على حساب SGS. الجزءان في نفس السجل.", "LC flight assignments": "تكليفات رحلات LC", "LC part": "جزء LC", "LC part missing": "جزء LC ناقص", "LC shift audit record": "سجل تدقيق مناوبة LC", "LC shift audit · {0}": "تدقيق مناوبة LC · {0}", "LC shift audits": "تدقيقات مناوبات LC", "LC staff allocation": "توزيع موظفي LC", "LC supervisor": "مشرف LC", "LC supervisor completes one shift audit and the shift log.": "يكمل مشرف LC تدقيقاً واحداً للمناوبة وسجل المناوبة.", "LC training": "تدريب LC", "LC training record": "سجل تدريب LC", "LS delays, SGS related": "تأخيرات LS متعلقة بـ SGS", "Late loadsheet / changes": "تأخر loadsheet / تغييرات", "Late practice": "تدريب متأخر", "Licence checks in allocation now come from the LC training record (LC training tab). The licences column here is only a free-text note.": "فحوص الرخص في التوزيع تأتي الآن من سجل تدريب LC (تبويب تدريب LC). عمود الرخص هنا ملاحظة نصية فقط.", "Licence record": "سجل الرخص", "Licence reminders ({0})": "تذكيرات الرخص ({0})", "Licence type (training record)": "نوع الرخصة (سجل التدريب)", "Licences": "الرخص", "Licences / DG expired": "رخص / DG منتهية", "Licences expired": "رخص منتهية", "List carried over from the last shift. Check each item, then confirm.": "القائمة منقولة من المناوبة السابقة. افحص كل عنصر ثم أكّد.", "Listed for every LC agent holding a valid licence on an airline set to Monthly or Quarterly practice. Delivered after the due date = late; nothing by the due date = not delivered. Each late or missing one costs {0} KPI points.": "يُدرج لكل موظف LC يحمل رخصة سارية على شركة طيران محددة بتدريب شهري أو ربع سنوي. التسليم بعد الموعد = متأخر؛ عدم التسليم حتى الموعد = لم يُسلّم. كل متأخر أو ناقص يخصم {0} نقاط KPI.", "Load Control reports to": "تقارير مراقبة التحميل إلى", "Loadsheet / LIR figures match actual load (bags, cargo, mail)": "أرقام loadsheet / LIR تطابق الحمولة الفعلية (أمتعة، شحن، بريد)", "MVT sent with this delay": "أُرسلت MVT مع هذا التأخير", "Messages on time (LDM, CPM, MVT) and to the right addresses": "الرسائل في وقتها (LDM، CPM، MVT) وإلى العناوين الصحيحة", "Missing": "ناقص", "Mobile": "الجوال", "{0} · built from what every supervisor entered": "{0} · مبني مما أدخله كل مشرف", "Month": "الشهر", "Month OT and attendance (.xlsx)": "العمل الإضافي والحضور للشهر (.xlsx)", "Monthly": "شهري", "Monthly:": "شهرياً:", "{0} from": "{0} من", "Most issues": "أكثر الملاحظات", "My shift": "مناوبتي", "Name": "الاسم", "Named as replacement supervisor / DM": "معيّن كمشرف بديل / مدير مناوبة", "Night shift C": "المناوبة الليلية C", "No DFS flights for this shift yet": "لا توجد رحلات DFS لهذه المناوبة بعد", "No account": "لا يوجد حساب", "No account yet? Ask the admin. Passwords are given privately by the admin.": "ليس لديك حساب؟ اطلبه من المسؤول. كلمات المرور يسلّمها المسؤول بشكل خاص.", "No attendance records.": "لا توجد سجلات حضور.", "No audits in this period.": "لا توجد تدقيقات في هذه الفترة.", "No change / choose…": "بدون تغيير / اختر…", "No delays logged for this shift.": "لا توجد تأخيرات مسجلة لهذه المناوبة.", "No events yet.": "لا توجد أحداث بعد.", "No flight issues in this period.": "لا توجد ملاحظات رحلات في هذه الفترة.", "No issues recorded in this period.": "لا توجد ملاحظات مسجلة في هذه الفترة.", "No items yet. Add the cars, radios and devices this shift is responsible for.": "لا توجد عناصر بعد. أضف السيارات واللاسلكي والأجهزة التي تتحمل المناوبة مسؤوليتها.", "No overtime.": "لا يوجد عمل إضافي.", "No practice loadsheets due. Choose Monthly or Quarterly per airline in Airline weights.": "لا توجد loadsheets تدريبية مستحقة. اختر شهري أو ربع سنوي لكل شركة في أوزان شركات الطيران.", "No show + sick": "غياب + مرضي", "No transfers in this period.": "لا توجد عمليات نقل في هذه الفترة.", "None": "لا شيء", "None.": "لا شيء.", "Not a rostered supervisor": "ليس مشرفاً في الجدول", "Not allocated": "غير موزّع", "Not connected to the shared database in this view, so entries are saved on this device only. Open the page from claude.ai while signed in to share data with other supervisors.": "غير متصل بقاعدة البيانات المشتركة في هذا العرض، لذا تُحفظ القيود على هذا الجهاز فقط. افتح الصفحة من claude.ai وأنت مسجّل الدخول لمشاركة البيانات مع المشرفين.", "Not delivered after due date": "لم يُسلّم بعد الموعد", "Not handled": "غير مخدومة", "Note": "ملاحظة", "Nothing was handed over from {0}.": "لم يُسلّم شيء من {0}.", "OJT / training": "تدريب على رأس العمل", "OJT / training {0}": "تدريب على رأس العمل {0}", "OT and attendance to": "العمل الإضافي والحضور إلى", "OT entries": "قيود العمل الإضافي", "One audit per shift: pick one agent and one of their flights.": "تدقيق واحد لكل مناوبة: اختر موظفاً وإحدى رحلاته.", "One report for the day: team per shift, events, delays (both parts), devices and vehicles, handover": "تقرير واحد لليوم: الفريق لكل مناوبة، الأحداث، التأخيرات (الجزءان)، الأجهزة والمركبات، التسليم", "One shift, plus a personal email for each agent": "مناوبة واحدة، مع بريد شخصي لكل موظف", "Only these two boxes go to the next shift. Everything else stays in this shift's record.": "هذان الحقلان فقط ينتقلان للمناوبة التالية. كل شيء آخر يبقى في سجل هذه المناوبة.", "Open admin analytics": "فتح تحليلات الإدارة", "Open in Outlook web": "فتح في Outlook web", "Operating": "تشغيل", "Operation date": "تاريخ التشغيل", "Other": "أخرى", "Overtime": "العمل الإضافي", "Overtime and attendance": "العمل الإضافي والحضور", "Overtime form": "نموذج العمل الإضافي", "Overtime hours ({0} entries)": "ساعات العمل الإضافي ({0} قيود)", "Overtime · {0} · shift C": "العمل الإضافي · {0} · المناوبة C", "Overview": "نظرة عامة", "Own attendance": "الحضور الشخصي", "Password": "كلمة المرور", "Penalty: Airline complaint": "خصم: شكوى شركة طيران", "Penalty: LS delay, SGS related": "خصم: تأخير LS متعلق بـ SGS", "Penalty: Staff error or failure (other)": "خصم: خطأ أو تقصير موظف (أخرى)", "Penalty: practice loadsheet late or not delivered": "خصم: loadsheet تدريبي متأخر أو لم يُسلّم", "Pending items": "المتابعات المعلقة", "Per practice licence, per month (quarterly = a third)": "لكل رخصة تدريب، شهرياً (الربع سنوي = الثلث)", "Phase {0} · LC staff access": "المرحلة {0} · دخول موظفي LC", "Physical License": "رخصة ورقية", "Physical License Pending": "الرخصة الورقية قيد الانتظار", "Pick one staff member and one of their flights from this shift. Findings and actions go into the audit record export.": "اختر موظفاً وإحدى رحلاته من هذه المناوبة. الملاحظات والإجراءات تُصدّر في سجل التدقيق.", "Points": "النقاط", "Position": "الموقع", "Positions as on the FIC form: SITA, RADIO, FLYNAS and O.C.C.": "المواقع كما في نموذج FIC: SITA وRADIO وFLYNAS وO.C.C.", "Practice lic.": "رخص التدريب", "Practice loadsheet": "Loadsheet تدريبي", "Practice loadsheets": "Loadsheets التدريبية", "Practice loadsheets in {0}": "Loadsheets التدريبية في {0}", "Present": "حاضر", "Quarter": "ربع سنة", "Quarterly": "ربع سنوي", "Reason": "السبب", "Reason for the change": "سبب التغيير", "Refresh": "تحديث", "Remarks": "ملاحظات", "Remove": "إزالة", "Remove event": "حذف الحدث", "Remove item": "حذف العنصر", "Replace DFS": "استبدال DFS", "Replacement": "بديل", "Report a flight issue: SGS-related LS delay, airline complaint or staff failure (counts in staff KPI)": "الإبلاغ عن ملاحظة رحلة: تأخير LS متعلق بـ SGS أو شكوى شركة أو تقصير موظف (تُحتسب في KPI)", "Reports": "التقارير", "Reports & email": "التقارير والبريد", "Reposition / towing": "إعادة تموضع / سحب", "Rest day cancelled": "إلغاء يوم الراحة", "Role": "الدور", "Rosters": "الجداول", "SITA & Email Ops": "عمليات SITA والبريد", "SITA & Email Ops {0}": "عمليات SITA والبريد {0}", "Same shift yesterday: same flight numbers to the same people, if they are on duty today": "نفس مناوبة الأمس: نفس أرقام الرحلات لنفس الأشخاص إن كانوا على رأس العمل اليوم", "Save": "حفظ", "Save audit": "حفظ التدقيق", "Save settings": "حفظ الإعدادات", "Save weights": "حفظ الأوزان", "Search name or PRN": "ابحث بالاسم أو PRN", "Search name, flight, PRN…": "ابحث بالاسم أو الرحلة أو PRN…", "Second FIC supervisor (optional)": "مشرف FIC ثانٍ (اختياري)", "Second FIC supervisor location": "موقع مشرف FIC الثاني", "Second LC supervisor (optional)": "مشرف LC ثانٍ (اختياري)", "Second LC supervisor works on": "مشرف LC الثاني يعمل على", "Send each agent their own flights": "أرسل لكل موظف رحلاته", "Send request": "إرسال الطلب", "Setup": "الإعدادات", "Shadow": "مرافقة", "Shadow assignments": "تكليفات المرافقة", "Share as picture": "مشاركة كصورة", "Shift": "المناوبة", "Shift A": "المناوبة A", "Shift B": "المناوبة B", "Shift C": "المناوبة C", "Shift allocations saved": "تم حفظ توزيعات المناوبة", "Shift audit": "تدقيق المناوبة", "Shift checked and handed over": "تم فحص المناوبة وتسليمها", "Shift event · {0}": "حدث مناوبة · {0}", "Shift events": "أحداث المناوبة", "Shift leads · {0} · {1}": "قيادة المناوبة · {0} · {1}", "Shift record": "سجل المناوبة", "Shift supervisor": "مشرف المناوبة", "Shift supervisor…": "مشرف المناوبة…", "Shift swap": "تبديل مناوبة", "Shift windows for flight allocation": "نوافذ المناوبات لتوزيع الرحلات", "Shift:": "المناوبة:", "Shifts": "المناوبات", "Shifts as supervisor / delegated as supervisor": "مناوبات كمشرف / مكلّف كمشرف", "Shifts handed over / recorded": "مناوبات مسلّمة / مسجلة", "Shifts with an allocation, duty or position": "مناوبات بتوزيع أو مهمة أو موقع", "Short name": "الاسم المختصر", "Show all {0} flights": "عرض كل الرحلات ({0})", "Sick leave": "إجازة مرضية", "Sign in": "تسجيل الدخول", "Sign out": "تسجيل الخروج", "Signatures, times and last-minute changes recorded": "تسجيل التواقيع والأوقات وتغييرات اللحظة الأخيرة", "Staff": "الموظفون", "Staff delegated as supervisor": "موظفون مكلفون كمشرفين", "Staff directory": "دليل الموظفين", "Staff in record": "الموظفون في السجل", "Staff name": "اسم الموظف", "Staff on shift": "الموظفون في المناوبة", "Staff shortage (no show / sick)": "نقص موظفين (غياب / مرضي)", "Start shift audit": "بدء تدقيق المناوبة", "Status": "الحالة", "Steps": "الخطوات", "Suggested scale: {0} = only MVT and LDM · {1} = system loadsheet · {2} = manual loadsheet or many airline requirements. Airlines not set count as {3} Set \"Practice loadsheet\" to Monthly or Quarterly where a licence needs regular practice loadsheets.": "المقياس المقترح: {0} = MVT وLDM فقط · {1} = loadsheet من النظام · {2} = loadsheet يدوي أو متطلبات كثيرة. الشركات غير المحددة تُحتسب {3}. اضبط \"Loadsheet تدريبي\" على شهري أو ربع سنوي حيث تحتاج الرخصة تدريباً منتظماً.", "Sum of airline weights": "مجموع أوزان الشركات", "Supervision only": "إشراف فقط", "Supervisor": "المشرف", "Supervisor / DM changes": "تغييرات المشرف / مدير المناوبة", "Supervisor activity": "نشاط المشرفين", "Supervisors": "المشرفون", "Supervisor…": "المشرف…", "System User": "مستخدم النظام", "TRC duty manager": "مدير مناوبة TRC", "Take over": "الاستلام", "Team and FIC positions": "الفريق ومواقع FIC", "Team and flight allocation": "الفريق وتوزيع الرحلات", "The admin sends a temporary password only to your own SGS Teams chat or SGS email.": "يرسل المسؤول كلمة مرور مؤقتة فقط إلى محادثة Teams أو بريد SGS الخاص بك.", "Took over": "استلم", "Top airlines": "أعلى الشركات", "Training": "تدريب", "Turn on phase {0}": "تشغيل المرحلة {0}", "Type": "النوع", "Umrah": "عمرة", "Umrah SITA Ops": "عمليات SITA للعمرة", "Upload monthly roster": "رفع الجدول الشهري", "Upload training log": "رفع سجل التدريب", "Use this when the rostered supervisor or TRC duty manager is off (sick leave, vacation, training). The names here replace the rostered ones on My shift and in every report.": "استخدم هذا عندما يكون المشرف أو مدير مناوبة TRC المجدول غائباً (مرضية، إجازة، تدريب). الأسماء هنا تحل محل أسماء الجدول في مناوبتي وفي كل تقرير.", "User": "المستخدم", "User accounts": "حسابات المستخدمين", "Username (email)": "اسم المستخدم (البريد)", "Username (your email, or admin)": "اسم المستخدم (بريدك، أو admin)", "Vacation": "إجازة", "Weight": "الوزن", "What": "ماذا", "What happened": "ماذا حدث", "What the next shift must follow up": "ما يجب أن تتابعه المناوبة التالية", "WhatsApp": "واتساب", "When": "متى", "Who can work an airline": "من يستطيع العمل على شركة", "Who is using the admin account": "من يستخدم حساب المسؤول", "With maintenance": "لدى الصيانة", "With you this shift": "معك في هذه المناوبة", "Workload": "عبء العمل", "Workload = flight points (airline weight × flights) + {0} points a month per valid practice licence (a third for quarterly). KPI score = workload − {1} per SGS LS delay, − {2} per airline complaint, − {3} per other failure, − {4} per late or missing practice loadsheet. Shadow flights earn no points. Issues: SGS LS delay / complaint / other.": "عبء العمل = نقاط الرحلات (وزن الشركة × الرحلات) + {0} نقاط شهرياً لكل رخصة تدريب سارية (الثلث للربع سنوي). درجة KPI = عبء العمل − {1} لكل تأخير LS من SGS، − {2} لكل شكوى، − {3} لكل تقصير آخر، − {4} لكل loadsheet تدريبي متأخر أو ناقص. رحلات المرافقة بلا نقاط.", "added": "أُضيف", "addresses separated by commas": "عناوين مفصولة بفواصل", "admin account": "حساب المسؤول", "admins only": "للمسؤولين فقط", "as needed": "عند الحاجة", "by flight STD in UTC · staff duty times are local": "حسب STD الرحلة بتوقيت UTC · أوقات دوام الموظفين بالتوقيت المحلي", "date": "التاريخ", "delegated / other": "مكلّف / أخرى", "delegated {0}": "مكلّف {0}", "duty manager uploads each function's roster in Roster & duty (LC roster file; TCC view for {0} and the duty manager reference).": "مدير المناوبة يرفع جدول كل وظيفة في الجداول (ملف جدول LC؛ عرض TCC لـ {0} ومرجع مدراء المناوبة).", "e.g. HZR-{0} supervisor car, radio {1} office": "مثال: سيارة المشرف HZR-{0}، لاسلكي المكتب {1}", "e.g. called at {0}, no answer": "مثال: اتصلت الساعة {0}، لا رد", "e.g. briefed on GOM {0} MVT timing": "مثال: تم توجيهه حسب GOM {0} بشأن توقيت MVT", "edited": "عُدّل", "email, licences, short name": "البريد، الرخص، الاسم المختصر", "enter the date each one was delivered": "أدخل تاريخ تسليم كل واحد", "every LC and FIC supervisor works through My shift: take over, team, delays (each function fills its own part), events, OT and attendance, devices and vehicles, hand over.": "كل مشرف LC وFIC يعمل عبر مناوبتي: الاستلام، الفريق، التأخيرات (كل وظيفة تعبئ جزءها)، الأحداث، العمل الإضافي والحضور، الأجهزة والمركبات، التسليم.", "exports are built from the same records, so nothing is typed twice.": "التقارير تُبنى من نفس السجلات، فلا يُكتب شيء مرتين.", "flight load": "عبء الرحلات", "from allocations": "من التوزيعات", "in {0} days": "خلال {0} يوماً", "leave empty to keep the rostered name": "اتركه فارغاً لإبقاء اسم الجدول", "licences, DG and airline familiarity": "الرخص وDG والدراية بالشركات", "next {0} days": "الأيام الـ {0} القادمة", "not on roster": "ليس في الجدول", "notes": "ملاحظات", "off": "متوقف", "once per shift": "مرة لكل مناوبة", "opens a new message in your browser mailbox with the list, subject and text filled in: download the file first, then drag it into the message. Open the .html file and print to PDF for a signed copy.": "يفتح رسالة جديدة في بريدك على المتصفح مع القائمة والموضوع والنص: نزّل الملف أولاً ثم اسحبه إلى الرسالة. افتح ملف .html واطبعه PDF للحصول على نسخة موقعة.", "pending": "معلق", "points per flight": "نقاط لكل رحلة", "set": "محدد", "sign-in is by email and password · admin only": "الدخول بالبريد وكلمة المرور · للمسؤول فقط", "tap an airline": "اضغط على شركة", "who led shifts and what they entered": "من قاد المناوبات وماذا أدخل", "{0} Check staff flight": "{0} فحص رحلة الموظف", "{0} Check staff trip file": "{0} فحص ملف رحلة الموظف", "{0} Delays": "{0} التأخيرات", "{0} Devices and vehicles": "{0} الأجهزة والمركبات", "{0} Hand over": "{0} التسليم", "{0} LC supervisor": "{0} مشرف LC", "{0} Overtime and attendance": "{0} العمل الإضافي والحضور", "{0} Shift audit": "{0} تدقيق المناوبة", "{0} Shift events": "{0} أحداث المناوبة", "{0} Staff knowledge (GOM, manual, SOP, procedures)": "{0} معرفة الموظف (GOM، الدليل، SOP، الإجراءات)", "{0} Take over": "{0} الاستلام", "{0} Team and FIC positions": "{0} الفريق ومواقع FIC", "{0} Team and flight allocation": "{0} الفريق وتوزيع الرحلات", "{0} days": "{0} يوم", "{0} h in {1} entries": "{0} ساعة في {1} قيود", "{0} months": "{0} أشهر", "{0} of {1} flights not allocated": "{0} من {1} رحلة غير موزعة", "{0} of {1} steps done": "أُنجزت {0} من {1} خطوات", "{0} records": "{0} سجلات", "{0} sup": "{0} مشرف", "{0} today": "{0} اليوم", "{0} vacations": "{0} إجازات", "{0} · based on the date at the top": "{0} · حسب التاريخ في الأعلى", "{0} · every entry, edit and deletion, newest first": "{0} · كل قيد وتعديل وحذف، الأحدث أولاً", "· not done": "· لم يُنجز", "· {0} flights · workload {1}": "· {0} رحلات · عبء العمل {1}", "· {0} flights · workload {1} · {2} shadow": "· {0} رحلات · عبء العمل {1} · {2} مرافقة", "⏰ Admin reminder: {0} licence/DG items expired and {1} due within {2} days.": "⏰ تذكير للمسؤول: {0} رخص/DG منتهية و{1} مستحقة خلال {2} يوماً.", "✓ Delays": "✓ التأخيرات", "✓ Shift events": "✓ أحداث المناوبة", "✓ licensed · ~ familiar · ! expired · ✗ no cover": "✓ مرخّص · ~ على دراية · ! منتهية · ✗ لا تغطية", "· {0} flights from the DFS with STD {1}–{2} UTC · {3} staff available. Changes save automatically for everyone. Tap a name on a flight to transfer it or add a shadow; ⇄ on a staff card moves or swaps a whole flight line.": "· {0} رحلة من DFS بموعد STD {1}–{2} UTC · {3} موظفين متاحين. التغييرات تُحفظ تلقائياً للجميع. اضغط على اسم في رحلة لنقلها أو إضافة مرافق؛ ⇄ في بطاقة الموظف ينقل أو يبدّل خط رحلات كاملاً.", "Phase 2 · LC staff access": "المرحلة 2 · دخول موظفي LC", "Turn on phase 2": "تشغيل المرحلة 2", "Turn phase 2 off": "إيقاف المرحلة 2", "Staff logins · phase {0}": "دخول الموظفين · المرحلة {0}", "New password": "كلمة مرور جديدة", "Save password": "حفظ كلمة المرور", "Password reset requests": "طلبات إعادة تعيين كلمة المرور", "Reset and send": "إعادة التعيين والإرسال", "Reset": "إعادة تعيين", "Copy password": "نسخ كلمة المرور", "Open Teams chat": "فتح محادثة Teams", "Open Outlook email": "فتح بريد Outlook", "Dismiss": "تجاهل", "Confirm new password": "تأكيد كلمة المرور الجديدة", "Current password": "كلمة المرور الحالية", "Sick on duty": "مريض أثناء الدوام", "Absent": "غائب", "Late": "متأخر", "Redistribute": "إعادة التوزيع", "Spread automatically": "توزيع تلقائي", "Transfer": "نقل", "Move or swap": "نقل أو تبديل", "Change role only": "تغيير الدور فقط", "Choose the agent": "اختر الموظف", "Upload DFS": "رفع DFS", "Upload": "رفع", "Close": "إغلاق", "Delete": "حذف", "Yes": "نعم", "No": "لا", "OK": "سليم", "Total": "الإجمالي", "Hours": "الساعات", "Start": "البداية", "End": "النهاية", "Time": "الوقت", "Minutes": "الدقائق", "Duty": "المهمة", "Duty change saved": "تم حفظ تغيير المهمة", "Audit saved": "تم حفظ التدقيق", "Saved": "تم الحفظ", "You:": "أنت:", "e.g. JED APT HOLD {0}, affected flights …": "مثال: JED APT HOLD {0}، الرحلات المتأثرة …", "e.g. QR station manager": "مثال: مدير محطة QR", "e.g. TRC DM Ahmed": "مثال: مدير مناوبة TRC", "Planned for the next phase: LC agents get their own login to ({0}) confirm they received their allocation, ({1}) log loadsheet, edition, LMC and MVT times for each flight, ({2}) send OT, excuse, swap and {3} vacation requests for supervisor approval, and ({4}) report occurrences under each flight or task. Until then, supervisors enter everything and each agent gets their allocation by email from Reports › LC allocation › Send each agent their own flights.": "مخطط للمرحلة القادمة: يحصل موظفو LC على دخول خاص بهم لـ ({0}) تأكيد استلام التوزيع، ({1}) تسجيل أوقات loadsheet والإصدار وLMC وMVT لكل رحلة، ({2}) إرسال طلبات العمل الإضافي والاستئذان والتبديل وإجازة {3} لموافقة المشرف، و({4}) الإبلاغ عن الوقائع تحت كل رحلة أو مهمة. حتى ذلك الحين يدخل المشرفون كل شيء ويصل لكل موظف توزيعه بالبريد من التقارير › توزيع LC › أرسل لكل موظف رحلاته.", "For LC supervisors' reference. It also shows under each agent's name in Flight allocation, and marks each name in the \"+ Staff\" list for that flight's airline. It is never added to the shared allocation or any exported file.": "مرجع لمشرفي LC. يظهر أيضاً تحت اسم كل موظف في توزيع الرحلات، ويميّز كل اسم في قائمة \"+ موظف\" لشركة الرحلة. لا يُضاف أبداً إلى التوزيع المشترك أو أي ملف مُصدّر.", "XY {0} {1}": "XY {0} {1}", "Add": "إضافة", "Day": "اليوم", "Log": "السجل", "Off": "إيقاف", "On": "تشغيل", "By": "بواسطة", "At": "في", "To": "إلى", "Of": "من", "E-filing": "الأرشفة الإلكترونية", "E-filing review": "مراجعة الأرشفة الإلكترونية", "E-filing pilot": "تجربة الأرشفة الإلكترونية", "File a document": "أرشفة مستند", "File document": "أرشفة مستند", "File a flight document": "أرشفة مستند رحلة", "My files": "ملفاتي", "Files": "الملفات", "File": "أرشفة", "Review": "مراجعة", "Accept": "قبول", "Return": "إرجاع", "Return to agent": "إرجاع للموظف", "Open": "فتح", "Accepted": "مقبول", "Returned": "مُرجع", "Waiting for review": "بانتظار المراجعة", "Nothing waiting.": "لا يوجد شيء بانتظار المراجعة.", "Documents": "المستندات", "Document": "المستند", "Message text": "نص الرسالة", "Or a file (.txt, .eml)": "أو ملف (.txt, .eml)", "Received / sent time (UTC, HHMM)": "وقت الاستلام / الإرسال (UTC, HHMM)", "Download day (JSON)": "تنزيل اليوم (JSON)", "Pilot flights on this shift": "رحلات التجربة في هذه المناوبة", "Complete and accepted": "مكتملة ومقبولة", "Documents waiting for review": "مستندات بانتظار المراجعة", "Flights needing action": "رحلات تحتاج إجراء", "Save pilot settings": "حفظ إعدادات التجربة", "Turn the pilot on": "تشغيل التجربة", "Turn the pilot off": "إيقاف التجربة", "Pilot agents": "موظفو التجربة", "Due times": "المواعيد النهائية", "Required documents per airline": "المستندات المطلوبة لكل شركة طيران", "Pilot airlines (codes, comma separated)": "شركات التجربة (رموز مفصولة بفاصلة)", "Create login": "إنشاء دخول", "Reset password": "إعادة تعيين كلمة المرور", "What must be corrected": "ما الذي يجب تصحيحه", "By function": "حسب الوظيفة", "By agent": "حسب الموظف", "Documents returned for correction": "مستندات أُرجعت للتصحيح", "E-file:": "الأرشفة:", "STD": "STD"};
+const AR_RX = [["^Attendance for (.+)$", "حضور $1"], ["^Duty for (.+)$", "مهمة $1"], ["^Note for (.+)$", "ملاحظة لـ $1"], ["^Position for (.+)$", "موقع $1"], ["^Add staff to (.+)$", "إضافة موظف إلى $1"], ["^Report an issue on (.+)$", "الإبلاغ عن ملاحظة على $1"], ["^Call (.+)$", "اتصال $1"], ["^Remarks for (.+)$", "ملاحظات $1"], ["^Status of (.+)$", "حالة $1"], ["^(.+) practice loadsheet frequency$", "تكرار loadsheet التدريبي لـ $1"], ["^FIC supervisor \\(rostered: (.+)\\)$", "مشرف FIC (في الجدول: $1)"], ["^LC supervisor \\(rostered: (.+)\\)$", "مشرف LC (في الجدول: $1)"], ["^TRC duty manager \\(rostered: (.+)\\)$", "مدير مناوبة TRC (في الجدول: $1)"], ["^You: (.+)$", "أنت: $1"], ["^Taken over by (.+)$", "استلمها $1"], ["^✓ Taken over by (.+)$", "✓ استلمها $1"], ["^Handed over by (.+)$", "سلّمها $1"]].map(([r, s]) => [new RegExp(r), s]);
+const AR_TOK = new RegExp(["\\b(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) \\d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\\b", "\\b(?:January|February|March|April|May|June|July|August|September|October|November|December) \\d{4}\\b", "\\b(?:Morning A|Afternoon B|Night C)\\b", "\\bFAL Load Control\\b|\\bFIC OAL\\b", "[A-Za-z0-9]*\\d[A-Za-z0-9.:/+\\-]*"].map(t => '(' + t + ')').join('|'), 'g');
+const AR_DAY = { Mon: 'الاثنين', Tue: 'الثلاثاء', Wed: 'الأربعاء', Thu: 'الخميس', Fri: 'الجمعة', Sat: 'السبت', Sun: 'الأحد' };
+const AR_MON = { Jan: 'يناير', Feb: 'فبراير', Mar: 'مارس', Apr: 'أبريل', May: 'مايو', Jun: 'يونيو', Jul: 'يوليو', Aug: 'أغسطس', Sep: 'سبتمبر', Oct: 'أكتوبر', Nov: 'نوفمبر', Dec: 'ديسمبر' };
+const AR_SH = { 'Morning A': 'الصباحية A', 'Afternoon B': 'المسائية B', 'Night C': 'الليلية C', 'FAL Load Control': 'مراقبة التحميل FAL', 'FIC OAL': 'FIC OAL' };
+function arTok(m) {
+  if (AR_SH[m]) return AR_SH[m];
+  let r = m.match(/^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) (\d{1,2}) (\w{3})$/); if (r) return AR_DAY[r[1]] + ' ' + r[2] + ' ' + (AR_MON[r[3]] || r[3]);
+  r = m.match(/^([A-Z][a-z]+) (\d{4})$/); if (r) return (AR_MON[r[1].slice(0, 3)] || r[1]) + ' ' + r[2];
+  return m;
+}
+function trAr(s) {
+  const t = s.trim(); if (!t || !/[A-Za-z]/.test(t)) return s;
+  let r = AR[t];
+  if (r == null) { const toks = []; const n = t.replace(AR_TOK, m => '{' + (toks.push(m) - 1) + '}'); const x = toks.length ? AR[n] : null; if (x != null) r = x.replace(/\{(\d+)\}/g, (_, i) => arTok(toks[+i])); }
+  if (r == null) for (const [rx, rep] of AR_RX) if (rx.test(t)) { r = t.replace(rx, rep); break; }
+  if (r == null && AR_SH[t]) r = AR_SH[t];
+  if (r == null && t.includes(' · ')) { const ps = t.split(' · '), q = ps.map(x => trAr(x)); if (q.some((x, i) => x !== ps[i])) r = q.join(' · '); }
+  if (r == null) return s;
+  return s.slice(0, s.indexOf(t[0])) + r + s.slice(s.lastIndexOf(t[t.length - 1]) + 1);
+}
+const AR_SKIP = new Set(['SCRIPT', 'STYLE', 'TEXTAREA', 'CODE']);
+function arNode(root) {
+  if (!root) return;
+  if (root.nodeType === 3) { const p = root.parentElement; if (!p || AR_SKIP.has(p.tagName) || p.closest('.paper,[data-noar]')) return; const v = trAr(root.nodeValue); if (v !== root.nodeValue) root.nodeValue = v; return; }
+  if (root.nodeType !== 1 || AR_SKIP.has(root.tagName) || root.closest('.paper,[data-noar]')) return;
+  for (const a of ['placeholder', 'title', 'aria-label']) { const v = root.getAttribute(a); if (v) { const w = trAr(v); if (w !== v) root.setAttribute(a, w); } }
+  root.querySelectorAll('[placeholder],[title],[aria-label]').forEach(e => { if (e.closest('.paper,[data-noar]')) return; for (const a of ['placeholder', 'title', 'aria-label']) { const v = e.getAttribute(a); if (v) { const w = trAr(v); if (w !== v) e.setAttribute(a, w); } } });
+  const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); const list = []; let n; while ((n = w.nextNode())) list.push(n); list.forEach(arNode);
+}
+function setupLang() {
+  const b = document.getElementById('langBtn');
+  if (b) { b.textContent = LANG === 'ar' ? 'English' : 'عربي'; b.onclick = () => { try { localStorage.setItem('sgs-lang', LANG === 'ar' ? 'en' : 'ar'); } catch (e) {} location.reload(); }; }
+  if (LANG !== 'ar') return;
+  document.documentElement.lang = 'ar'; document.documentElement.dir = 'rtl'; document.body.classList.add('ar');
+  arNode(document.body);
+  new MutationObserver(ms => { for (const m of ms) { if (m.type === 'characterData') arNode(m.target); else m.addedNodes.forEach(arNode); } }).observe(document.body, { childList: true, subtree: true, characterData: true });
+}
+setupLang();
+
+/* ---------- routing & boot ---------- */
+const route = () => { let h = location.hash.slice(1); h = ALIAS[h] || h; view = VIEWS[h] ? h : 'shift'; render(); };
+window.addEventListener('hashchange', route);
+$('#logo').src = BRAND.logoWhite;
+route();
+(async () => {
+  let db = null;
+  if (window.SGS_CFG && SGS_CFG.url && window.SGSDB) {
+    try { const r = await SGSDB.init(SGS_CFG); db = r.db; AUTH = r.auth; dl = { save: async ({ filename, data }) => { const u = URL.createObjectURL(new Blob([data])); const a = document.createElement('a'); a.href = u; a.download = filename; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 4000); } };
+      if (SESSION && !(await AUTH.me())) { SESSION = null; try { sessionStorage.removeItem('sgs-user'); } catch (e) {} } } catch (e) { console.warn(e); db = null; }
+  } else try { if (window.claude && claude.use) { db = await Promise.race([claude.use('db'), new Promise(r => setTimeout(() => r(null), 15000))]); dl = await Promise.race([claude.use('downloads'), new Promise(r => setTimeout(() => r(null), 5000))]); } } catch (e) { db = null; }
+  Store.db = db; S.mode = db ? 'db' : 'local'; subscribe(); render();
+})();
+}
+/* highlight former staff (imported back data) wherever their name appears */
+(() => {
+  const mark = root => {
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, { acceptNode: n => n.nodeValue.includes('(former staff)') && !(n.parentNode && n.parentNode.classList && n.parentNode.classList.contains('ex-st')) && !(n.parentNode && /^(OPTION|TEXTAREA|SCRIPT|STYLE)$/.test(n.parentNode.nodeName)) ? 1 : 3 });
+    const list = []; while (w.nextNode()) list.push(w.currentNode);
+    list.forEach(n => { const sp = document.createElement('span'); sp.className = 'ex-st'; sp.title = 'Former staff, from imported back data'; n.parentNode.replaceChild(sp, n); sp.appendChild(n); });
+  };
+  const st = document.createElement('style'); st.textContent = '.ex-st{background:#fff1c2;color:#7a4b00;border-radius:4px;padding:0 3px;font-style:italic}:root[data-theme=dark] .ex-st{background:#5a4300;color:#ffe08a}'; document.head.appendChild(st);
+  let t = null; new MutationObserver(() => { clearTimeout(t); t = setTimeout(() => mark(document.body), 30); }).observe(document.body, { childList: true, subtree: true });
+})();
