@@ -56,7 +56,9 @@ window.SGSDB = (() => {
   };
   return {
     async init(cfg) {
-      const mod = await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm');
+      // pinned copy kept on our own site (no code loaded from outside at run time)
+      if (!window.supabase) await new Promise((ok, no) => { const t = document.createElement('script'); t.src = 'lib/supabase-2.121.0.min.js'; t.onload = ok; t.onerror = () => no(new Error('Could not load the database library')); document.head.appendChild(t); });
+      const mod = window.supabase;
       sb = mod.createClient(cfg.url, cfg.key, { auth: { persistSession: true, storageKey: 'sgs-shift-auth' } });
       sb.channel('docs-all').on('postgres_changes', { event: '*', schema: 'public', table: 'docs' }, p => changed((p.new && p.new.coll) || (p.old && p.old.coll))).subscribe();
       return { db, auth };
