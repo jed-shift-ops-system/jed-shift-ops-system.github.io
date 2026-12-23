@@ -2039,13 +2039,26 @@ function storageCard() {
   if (!isAdmin() || !AUTH) return '';
   const cut = addMonths(todayISO().slice(0, 7), -KEEP_MONTHS);
   const na = Object.values(S.users).filter(u => u.noAccount && u.active !== false);
-  return `${na.length ? `<div class="card"><h2>Accounts to create <small>${na.length}</small><span class="r"><button class="p sm" data-act="dsAcc">Create their logins now</button></span></h2><p class="mut sm" style="margin:0">${esc(na.map(u => u.name).join(', '))}. Each gets a temporary password, shown once, to send privately on Teams. They choose their own at the first sign-in.</p></div>` : ''}<div class="card"><h2>Data storage <small>Supabase</small></h2><p class="mut sm" style="margin:0 0 10px">The database keeps the current month and the ${KEEP_MONTHS} months before it (from ${esc(fmtD(cut + '-01').slice(2))}). Archive saves every older record to one file on your PC or OneDrive, then removes it from the database. Import loads a data file back, for example an archive you want to look at again in Admin analytics.</p>
+  return `${na.length ? `<div class="card"><h2>Accounts to create <small>${na.length}</small><span class="r"><button class="p sm" data-act="dsAcc">Create with random passwords</button> <button class="sm ghost" data-act="dsAccOne">Use one temporary password for all</button></span></h2><p class="mut sm" style="margin:0">${esc(na.map(u => u.name).join(', '))}. Each gets a temporary password, shown once, to send privately on Teams. They choose their own at the first sign-in.</p></div>` : ''}<div class="card"><h2>Data storage <small>Supabase</small></h2><p class="mut sm" style="margin:0 0 10px">The database keeps the current month and the ${KEEP_MONTHS} months before it (from ${esc(fmtD(cut + '-01').slice(2))}). Archive saves every older record to one file on your PC or OneDrive, then removes it from the database. Import loads a data file back, for example an archive you want to look at again in Admin analytics.</p>
     <div class="row"><button class="p" data-act="dsArch">Archive months before ${esc(fmtD(cut + '-01').slice(2))}</button><label class="sm" style="display:inline-flex"><input type="file" id="dsImp" accept=".json" hidden><span class="ghost" style="border:1px solid var(--line);border-radius:8px;padding:9px 14px;cursor:pointer">Import a data file</span></label></div></div>`;
 }
 document.addEventListener('click', async ev => {
   const b = ev.target.closest('[data-act="dsAcc"]'); if (!b || !isAdmin() || !AUTH) return; b.disabled = true;
   const out = []; try { for (const u of Object.values(S.users).filter(x => x.noAccount && x.active !== false)) { const pw = randPw(); const { _id, noAccount, ...base } = u; await setPassword(u.user, base, pw, true); out.push({ name: u.name, email: authEmail(u.user), pw }); } } catch (e) { toast('Stopped: ' + (e.message || e)); }
   b.disabled = false; if (out.length) pwListDlg(out);
+});
+document.addEventListener('click', async ev => {
+  const b = ev.target.closest('[data-act="dsAccOne"]'); if (!b || !isAdmin() || !AUTH) return;
+  const na = Object.values(S.users).filter(x => x.noAccount && x.active !== false); if (!na.length) return;
+  openDlg(`<h3 style="margin:0">One temporary password for ${na.length} supervisors</h3><p class="mut sm">Type the password you will send them. Everyone must choose their own at the first sign-in. Until then anyone who knows it can sign in as a colleague, so send it privately and ask them to sign in soon.</p>
+   <div class="f"><label for="op1">Temporary password (at least 8 characters)</label><input id="op1" type="password" minlength="8" required autocomplete="new-password"></div>
+   <div class="f"><label for="op2">Repeat it</label><input id="op2" type="password" minlength="8" required autocomplete="new-password"></div>
+   <div class="row"><button type="button" class="ghost" id="dCancel">Cancel</button><button class="p" value="ok">Create ${na.length} logins</button></div>`, async () => {
+    const p1 = $('#op1').value, p2 = $('#op2').value;
+    if (p1.length < 8) throw new Error('use at least 8 characters'); if (p1 !== p2) throw new Error('the two passwords are different');
+    let n = 0; try { for (const u of na) { const { _id, noAccount, ...base } = u; await setPassword(u.user, base, p1, true); n++; } } catch (e) { toast(`Stopped after ${n}: ` + (e.message || e)); return; }
+    toast(`${n} logins created. Each must change the password at first sign-in.`);
+  });
 });
 document.addEventListener('click', async ev => {
   const b = ev.target.closest('[data-act="dsArch"]'); if (!b || !isAdmin() || !AUTH) return;
