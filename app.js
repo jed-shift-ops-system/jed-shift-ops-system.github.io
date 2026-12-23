@@ -1,6 +1,12 @@
 {
 /* ---------- helpers ---------- */
 const $ = s => document.querySelector(s);
+/* libraries ship with the app (lib/ next to app.js); the public CDN is only a fallback */
+const LIB_BASE = (document.currentScript && document.currentScript.src) || location.href;
+const loadLib = (file, cdn, glob, msg) => window[glob] ? Promise.resolve(window[glob]) : new Promise((res, rej) => {
+  const add = (src, next) => { const s = document.createElement('script'); s.src = src; s.onload = () => window[glob] ? res(window[glob]) : next(); s.onerror = next; document.head.appendChild(s); };
+  add(new URL('lib/' + file, LIB_BASE).href, () => add(cdn, () => rej(new Error(msg))));
+});
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const pad = n => String(n).padStart(2, '0');
 const todayISO = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
@@ -104,12 +110,26 @@ async function pwHash(pw, salt) {
   const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: new TextEncoder().encode(salt), iterations: 150000 }, key, 256);
   return b64(bits);
 }
+/* session proof: tied to the account's current password hash and role, so editing the browser's saved session does not give admin rights, and a password reset signs other sessions out */
+const sessTok = async (u, uname) => b64(await crypto.subtle.digest('SHA-256', new TextEncoder().encode([u.hash || '', u.salt || '', uname, u.role || ''].join('|'))));
+async function secCheck() {
+  if (!SESSION || !S.usersLoaded) return;
+  const u = S.users[SESSION.user];
+  let bad = !u || u.active === false || u.role !== SESSION.role;
+  if (!bad && !AUTH) bad = SESSION.tok !== await sessTok(u, SESSION.user);
+  if (!bad) return;
+  SESSION = null; try { sessionStorage.removeItem('sgs-user'); } catch (e) {} if (AUTH) try { AUTH.signOut(); } catch (e) {}
+  toast('Signed out: please sign in again'); render();
+}
+/* wrong-password brake: 5 tries, then a growing wait */
+const pwBrake = { get: () => { try { return JSON.parse(localStorage.getItem('sgs-pwfail') || '{"n":0,"t":0}'); } catch (e) { return { n: 0, t: 0 }; } }, put: v => { try { localStorage.setItem('sgs-pwfail', JSON.stringify(v)); } catch (e) {} } };
 const newSalt = () => b64(crypto.getRandomValues(new Uint8Array(16)));
 const authEmail = uname => uname === 'admin' ? ((window.SGS_CFG || {}).adminEmail || '') : emailOf(uname);
 async function setPassword(uname, base, pw, must) {
   if (AUTH) { if (SESSION && uname === SESSION.user && !must) await AUTH.changeOwn(pw); else await AUTH.setFor(authEmail(uname), pw);
     const { salt: _s, hash: _h, ...b } = base; await Store.set('users/' + uname, { ...b, kind: 'user', user: uname, active: true, setBy: SESSION ? SESSION.name : 'first setup', at: nowStamp(), pwAt: Date.now(), mustChange: !!must }); return; }
   const salt = newSalt(); const hash = await pwHash(pw, salt);
+  if (SESSION && SESSION.user === uname) { SESSION.tok = await sessTok({ salt, hash, role: base.role }, uname); try { sessionStorage.setItem('sgs-user', JSON.stringify(SESSION)); } catch (e) {} }
   await Store.set('users/' + uname, { ...base, kind: 'user', user: uname, salt, hash, active: true, setBy: SESSION ? SESSION.name : 'first setup', at: nowStamp(), pwAt: Date.now(), mustChange: !!must });
 }
 function signOut() { if (AUTH) AUTH.signOut(); SESSION = null; try { sessionStorage.removeItem('sgs-user'); } catch (e) {} render(); }
@@ -123,10 +143,14 @@ async function signIn(typed, pw, who) {
     if (!u || u.active === false) { await AUTH.signOut(); throw new Error('Unknown or disabled user'); }
   } else {
     if (!u || u.active === false) throw new Error('Unknown or disabled user');
-    if ((await pwHash(pw, u.salt)) !== u.hash) throw new Error('Wrong password');
+    const fb = pwBrake.get(), wait = fb.n >= 5 ? Math.min(900, 30 * 2 ** (fb.n - 5)) * 1000 - (Date.now() - fb.t) : 0;
+    if (wait > 0) throw new Error(`Too many wrong passwords. Wait ${Math.ceil(wait / 1000)} seconds and try again`);
+    if ((await pwHash(pw, u.salt)) !== u.hash) { pwBrake.put({ n: fb.n + 1, t: Date.now() }); throw new Error('Wrong password'); }
+    pwBrake.put({ n: 0, t: 0 });
   }
   SESSION = { user: uname, role: u.role, func: u.func || '', name: u.role === 'admin' ? (String(who || '').trim() || 'Admin') : u.name, prn: u.role === 'admin' ? '' : uname };
   if (u.role === 'staff' && !(S.phase && S.phase.staff) && !(efOn() && EF().agents.includes(uname))) { SESSION = null; throw new Error('Staff access opens in phase 2. Your supervisor sends your allocation by email.'); }
+  if (!AUTH) SESSION.tok = await sessTok(u, uname);
   if (u.role !== 'admin' && (u.mustChange || !u.pwAt || Date.now() - u.pwAt > PW_DAYS * 864e5)) SESSION.mustPw = u.mustChange ? 'new' : 'old';
   try { sessionStorage.setItem('sgs-user', JSON.stringify(SESSION)); } catch (e) {}
   if (SESSION.func && FUNCS[SESSION.func]) { S.func = SESSION.func; savePrefs(); }
@@ -305,7 +329,7 @@ let loadedMonth = '';
 function subscribe() {
   Store.clear();
   const m = month();
-  Store.watchQuery('users', 'kind', 'user', d => { S.users = {}; d.forEach(u => S.users[u._id] = { ...u, user: u._id }); S.usersLoaded = true; render(); });
+  Store.watchQuery('users', 'kind', 'user', d => { S.users = {}; d.forEach(u => S.users[u._id] = { ...u, user: u._id }); S.usersLoaded = true; render(); secCheck(); });
   Store.watchQuery('changelog', 'month', m, d => { S.clog = d; if (view === 'log') render(); });
   Store.watchDoc('settings/main', d => { S.set = { ...DEF_SET, ...(d || {}), win: { ...DEF_SET.win, ...((d || {}).win || {}) }, to: { ...DEF_SET.to, ...((d || {}).to || {}) } }; render(); });
   Store.watchQuery('roster', 'month', m, docs => {
@@ -1146,7 +1170,7 @@ function formDlg(title, fields, onSave) {
 
 /* ---------- xlsx ---------- */
 let xlsxP;
-const loadXLSX = () => xlsxP = xlsxP || new Promise((res, rej) => { const s = document.createElement('script'); s.src = 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js'; s.onload = () => res(window.XLSX); s.onerror = () => rej(new Error('Could not load the Excel reader')); document.head.appendChild(s); });
+const loadXLSX = () => xlsxP = xlsxP || loadLib('xlsx.full.min.js', 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js', 'XLSX', 'Could not load the Excel reader');
 async function readSheetFile(file) { const X = await loadXLSX(); const wb = X.read(await file.arrayBuffer(), { cellDates: true }); return { X, wb }; }
 const cellDate = v => v instanceof Date ? `${v.getFullYear()}-${pad(v.getMonth() + 1)}-${pad(v.getDate())}` : null;
 
@@ -1322,7 +1346,7 @@ document.addEventListener('click', async ev => {
   if (a === 'shareImg') {
     toast('Making the picture…');
     try {
-      const h2c = await (window.html2canvas ? Promise.resolve(window.html2canvas) : new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js'; sc.onload = () => res(window.html2canvas); sc.onerror = () => rej(new Error('Could not load the picture maker')); document.head.appendChild(sc); }));
+      const h2c = await loadLib('html2canvas.min.js', 'https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js', 'html2canvas', 'Could not load the picture maker');
       const el = document.querySelector('.paper .doc'); const cv = await h2c(el, { scale: 2, backgroundColor: '#ffffff', useCORS: true });
       const blob = await new Promise(r => cv.toBlob(r, 'image/png')); const name = lastDoc.file + '.png';
       const file = new File([blob], name, { type: 'image/png' });
@@ -2443,7 +2467,7 @@ async function scanView(id) {
 }
 async function scanPdf(s, urls) {
   try { toast('Making the PDF…');
-    const J = window.jspdf || await new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js'; sc.onload = () => res(window.jspdf); sc.onerror = () => rej(new Error('Could not load the PDF maker')); document.head.appendChild(sc); });
+    const J = await loadLib('jspdf.umd.min.js', 'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js', 'jspdf', 'Could not load the PDF maker');
     const pdf = new J.jsPDF({ unit: 'mm', format: 'a4' });
     for (let i = 0; i < urls.length; i++) { const b = await (await fetch(urls[i])).blob(), du = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.readAsDataURL(b); }), p = s.pages[i];
       if (i) pdf.addPage(); const k = Math.min(200 / p.w, 287 / p.h); pdf.addImage(du, 'JPEG', (210 - p.w * k) / 2, 5, p.w * k, p.h * k); }
