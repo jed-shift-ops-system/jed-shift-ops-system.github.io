@@ -156,6 +156,18 @@ a.tel{color:var(--link);text-decoration:none;margin-left:6px;white-space:nowrap}
 body.ar{font-family:"Segoe UI",Tahoma,"Noto Naskh Arabic","Geeza Pro",Arial,sans-serif}
 body.ar .step h2 .r{margin-left:0;margin-right:auto}body.ar th,body.ar td{text-align:right}body.ar .step h2 .num{margin-right:0;margin-left:10px}
 body.ar input[type=date],body.ar .seg button,body.ar .tel{direction:ltr}
+/* UI polish 23DEC */
+nav{overflow:visible;flex-wrap:wrap}.navmenu{position:relative;display:inline-block;flex:none}.navmenu>summary{list-style:none;color:#d7e7ec;padding:10px 14px 12px;font-weight:500;cursor:pointer;border-radius:9px 9px 0 0}.navmenu>summary::-webkit-details-marker{display:none}.navmenu.cur>summary{background:var(--bg);color:var(--ink)}.navmenu .menu{position:absolute;inset-inline-end:0;top:100%;z-index:60;background:var(--card);border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 24px #0003;min-width:210px;padding:6px;display:flex;flex-direction:column}.navmenu .menu a{color:var(--ink);padding:11px 12px;border-radius:8px}.navmenu .menu a[aria-current=page]{background:var(--soft);font-weight:600}#navMore{display:none}#nav[hidden]{display:none!important}
+.dwrap{position:relative;display:inline-flex;align-items:center;min-height:40px;padding:0 12px;border:1px solid #ffffff40;background:#ffffff14;border-radius:8px;color:#fff;cursor:pointer;font-weight:500;white-space:nowrap}.dwrap input{position:absolute;inset:0;opacity:0;width:100%;min-height:0;padding:0;cursor:pointer}.dwrap::after{content:'▾';margin-inline-start:8px;font-size:12px;opacity:.8}#ctxChip{display:none}
+.seg button[aria-pressed=true]{background:#fff;color:var(--pet);font-weight:600}
+.banner{padding:8px 12px;font-size:14px}.notices{background:light-dark(#fff4d6,#3a2f10);color:light-dark(#5a4300,#f5dc9a);border-radius:10px;padding:8px 12px;margin-bottom:14px;font-size:14px}.notices>summary{color:inherit;font-weight:600}.notices .banner{margin:8px 0 0;background:transparent;padding:6px 0 0;border-top:1px solid #8883;border-radius:0}
+.jump{position:sticky;top:0;z-index:15;background:var(--bg);padding:8px 0;margin:0 0 10px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}.jump a{min-height:40px;display:inline-flex;align-items:center;position:relative}.jump .m::after{content:'';position:absolute;top:3px;inset-inline-end:3px;width:8px;height:8px;border-radius:50%;background:var(--red)}.jcount{font-weight:700;font-size:13px;padding:0 12px;border-radius:20px;background:var(--pet);color:#fff;min-height:32px;display:inline-flex;align-items:center}
+.step>h2{font-size:18px;font-weight:600}.card h2{font-weight:600}
+button.ghost{color:var(--link)}.hero button.ghost{color:#fff;border-color:#ffffff80}
+.trn>summary{list-style:none;cursor:pointer;color:inherit;font-weight:400;padding:0}.trn>summary::-webkit-details-marker{display:none}.trn[open]>summary{margin-bottom:2px}
+.rowm>summary{list-style:none;cursor:pointer;min-height:38px;display:inline-flex;align-items:center;padding:4px 10px;border:1px solid var(--line);border-radius:8px;font-size:13px;font-weight:600;white-space:nowrap;color:var(--link)}.rowm>summary::-webkit-details-marker{display:none}.rowm[open]>summary{background:var(--soft)}.rowmp{display:flex;gap:6px;margin-top:6px}
+@media(max-width:760px){.ctx{display:none}header.ctxopen .ctx{display:flex;width:100%;padding:6px 0 10px}#ctxChip{display:inline-flex;align-items:center;margin-inline-start:auto;background:#ffffff1f;color:#fff;border:1px solid #ffffff40;border-radius:20px;padding:0 12px;font-size:13px;min-height:36px}#ctxChip[hidden]{display:none}.top{padding:10px 12px;gap:8px}.top .nm{font-size:13px;padding-inline-start:10px}
+#nav{position:fixed;bottom:0;left:0;right:0;z-index:50;background:var(--pet);margin:0;max-width:none;justify-content:space-around;flex-wrap:nowrap;padding:4px 4px calc(4px + env(safe-area-inset-bottom));box-shadow:0 -2px 10px #0003}#nav>a.p2,#navAdm{display:none!important}#navMore{display:inline-block}#nav>a,#navMore>summary{padding:10px 8px;font-size:13px;border-radius:8px}#nav>a[aria-current=page],#navMore.cur>summary{background:#ffffff26;color:#fff}#navMore .menu{bottom:100%;top:auto}body{padding-bottom:72px}.jump{top:0}}
 </style>
 <script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head>
@@ -181,6 +193,6 @@ body.ar input[type=date],body.ar .seg button,body.ar .tel{direction:ltr}
 <div class="toast" id="toast" role="status"></div>
 <script src="config.js?v=c"></script><script src="supa.js?v=9b99d70a"></script><script src="brand.js?v=4ed384ef"></script>
 <script src="docs.js?v=30a00cb0"></script>
-<script src="app.js?v=e1d63af9"></script>
+<script src="app.js?v=5e821537"></script>
 </body>
 </html>
