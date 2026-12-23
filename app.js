@@ -264,7 +264,7 @@ function trnLine(id) {
 
 /* ---------- flights ---------- */
 const fKey = f => f.task ? 'TASK' + f.task + '-0' : f.grp ? 'XYGRP-0' : `${f.al}${f.no}${f.arr ? 'A' : ''}-${f.std}${f.d ? '+' : ''}`;
-const fName = f => f.task ? f.label : f.grp ? `XY flights (${f.n})` : `${f.al}${f.no}${f.arr ? ' ARR' : ''}`;
+const fName = f => f.task ? f.label : f.grp ? `XY flights (${f.n})` : `${f.al}${f.no}${f.arr ? ' ARR' : ''}${f.ext === 'TO' ? ' (T/O)' : f.ext === 'HO' ? ' (H/O)' : ''}`;
 function inWindow(f, sh) {
   const [a, b] = S.set.win[sh];
   if (sh === 'C') return (!f.d && f.std >= a) || (f.d && f.std <= b);
@@ -273,13 +273,22 @@ function inWindow(f, sh) {
 const LC_TASKS = [{ task: 'SITA', label: 'SITA' }, { task: 'SITAH', label: 'SITA Hajj' }];
 const fSort = (x, y) => (x.d || 0) - (y.d || 0) || x.std - y.std;
 const etdOf = f => f.etd == null ? null : { ...f, std: f.etd, d: (f.d || 0) || (f.etd < f.std - 600 ? 1 : 0) };
-const shiftDeps = sh => ((S.dfs && S.dfs.flights) || []).map(f => inWindow(f, sh) ? f : (etdOf(f) && inWindow(etdOf(f), sh) ? { ...f, moved: SH_ORDER.find(x => inWindow(f, x)) || '' } : null)).filter(Boolean).sort(fSort);
-const shiftArrs = sh => ((S.dfs && S.dfs.arr) || []).filter(f => inWindow(f, sh)).sort(fSort);
+/* Night shift C runs past midnight: its flights after 0000z are in the NEXT day's DFS (S.dfsN), added here as day +1.
+   Each shift also lists flights it takes over (T/O, from EXT.to minutes before its start) and hands over or prepares (H/O, up to EXT.ho minutes after its end). */
+const EXT = () => ({ to: 180, ho: 120, ...((S.set && S.set.ext) || {}) });
+const tMin = f => Math.floor(f.std / 100) * 60 + f.std % 100 + (f.d ? 1440 : 0);
+const shSpan = sh => { const [a, b] = S.set.win[sh], m = v => Math.floor(v / 100) * 60 + v % 100; const s0 = m(a); let e = m(b); if (e < s0) e += 1440; return [s0, e]; };
+const dayList = k => { const A = ((S.dfs && S.dfs[k]) || []), have = new Set(A.filter(f => f.d).map(f => (f.al || '') + (f.no || '') + '-' + f.std));
+  const N = ((S.dfsN && S.dfsN[k]) || []).filter(f => !f.d && f.std <= 1200 && !have.has((f.al || '') + (f.no || '') + '-' + f.std)).map(f => ({ ...f, d: 1, nx: 1 }));
+  return [...A, ...N]; };
+function extOf(f, sh) { const [s0, e] = shSpan(sh), t = tMin(f), x = EXT(); if (t >= s0 && t <= e) return ''; if (t >= s0 - x.to && t < s0) return 'TO'; if (t > e && t <= e + x.ho) return 'HO'; return null; }
+const shiftDeps = sh => dayList('flights').map(f => { const x = extOf(f, sh); if (x === '') return f; const ef = etdOf(f); if (ef && extOf(ef, sh) === '') return { ...f, moved: SH_ORDER.find(z => extOf(f, z) === '') || '' }; return x ? { ...f, ext: x } : null; }).filter(Boolean).sort(fSort);
+const shiftArrs = sh => dayList('arr').filter(f => extOf(f, sh) === '').sort(fSort);
 /* LC task list: departures; XY departures grouped as one task unless the supervisor takes a flight out; arrivals only when the supervisor picks them */
 const shiftFlights = sh => {
   const al = allocOf(sh, 'LC'), out = new Set(al.xyOut || []), pick = new Set(al.arrPick || []);
-  const dep = shiftDeps(sh), xy = dep.filter(f => f.al === 'XY' && !out.has(fKey(f)));
-  const L = dep.filter(f => !(f.al === 'XY' && !out.has(fKey(f))));
+  const dep = shiftDeps(sh), xy = dep.filter(f => f.al === 'XY' && !f.ext && !out.has(fKey(f)));
+  const L = dep.filter(f => !(f.al === 'XY' && !f.ext && !out.has(fKey(f))));
   if (xy.length) L.push({ al: 'XY', no: 'GRP', grp: true, n: xy.length, std: xy[0].std, d: xy[0].d || 0, last: xy[xy.length - 1], type: 'SKD', dest: `${hhmm(xy[0].std)}–${hhmm(xy[xy.length - 1].std)} UTC`, list: xy.map(fName) });
   shiftArrs(sh).forEach(f => { if (pick.has(fKey(f))) L.push(f); });
   L.sort(fSort);
@@ -307,6 +316,7 @@ function subscribe() {
   Store.watchQuery('adj', 'month', m, docs => { S.adj = {}; docs.forEach(d => { ((S.adj[d.func] = S.adj[d.func] || {}))[d.date] = d.changes || {}; }); render(); });
   Store.watchQuery('dir', 'kind', 'staff', docs => { S.dir = {}; docs.forEach(d => S.dir[d.id] = d); buildShort(); render(); });
   Store.watchDoc('dfs/' + S.date, d => { S.dfs = d; render(); });
+  Store.watchDoc('dfs/' + addDays(S.date, 1), d => { S.dfsN = d; render(); }); // night shift C continues into the next day's DFS
   for (const f of FL) for (const sh of 'ABC') Store.watchDoc(`alloc/${S.date}-${f}-${sh}`, d => { if (Date.now() - (allocEdit[f + sh] || 0) < 3000) return; /* our own edit is still being saved: don't let an older copy overwrite it */ if (d) S.alloc[f + sh] = d; else delete S.alloc[f + sh]; render(); });
   Store.watchQuery('ot', 'date', S.date, d => { S.ot = d; render(); });
   Store.watchQuery('att', 'date', S.date, d => { S.att = d; render(); });
@@ -921,7 +931,7 @@ function autoAllocate() {
   fl.forEach(x => (al.assign[fKey(x)] || []).forEach(a => { if (a.role === 'Shadow') return; load[a.id] = (load[a.id] || 0) + 1; last[a.id] = Math.max(last[a.id] || -999, t(x)); }));
   let n = 0;
   for (const x of fl) {
-    const k = fKey(x); if (x.task) continue; if ((al.assign[k] || []).some(a => a.role !== 'Shadow') || (al.fst || {})[k]) continue;
+    const k = fKey(x); if (x.task || x.ext) continue; /* T/O and H/O flights are allocated by hand */ if ((al.assign[k] || []).some(a => a.role !== 'Shadow') || (al.fst || {})[k]) continue;
     const lic = d => { const ts = trnStatus(d.st.id, x.al); return ts === 'lic' ? 3 : ts === 'fam' ? 2 : ts === null ? 1 : 0; };
     const gap = d => t(x) - (last[d.st.id] ?? -999) >= 40;
     const cands = [...pool].sort((a, b) => (lic(b) - lic(a)) || (gap(b) - gap(a)) || ((load[a.st.id] || 0) - (load[b.st.id] || 0)) || ((last[a.st.id] ?? -999) - (last[b.st.id] ?? -999)));
@@ -2094,7 +2104,7 @@ function hoProblems(sh = S.shift, f = S.func) {
   if (!(L.events || []).length) block.push(['ev', 'No shift event recorded (use "All ops normal" if nothing happened)']);
   if (!L.equipChk) block.push(['eq', 'Devices and vehicles not confirmed']);
   if (f === 'LC') {
-    const al = allocOf(sh, f), un = shiftFlights(sh).filter(x => !String(fKey(x)).startsWith('TASK') && !(al.assign[fKey(x)] || []).length && !/CANX|XXLD|DIV/.test((al.fst || {})[fKey(x)] || ''));
+    const al = allocOf(sh, f), un = shiftFlights(sh).filter(x => !x.ext && !String(fKey(x)).startsWith('TASK') && !(al.assign[fKey(x)] || []).length && !/CANX|XXLD|DIV/.test((al.fst || {})[fKey(x)] || ''));
     if (un.length) warn.push(['team', `${un.length} flight(s) not allocated: ${un.slice(0, 6).map(fName).join(', ')}${un.length > 6 ? '…' : ''}`]);
     if (!S.audits.some(a => a.shift === sh)) warn.push(['aud', 'No LC shift audit this shift']);
   } else if (!Object.keys(allocOf(sh, f).duty || {}).length) warn.push(['team', 'FIC positions not set']);
