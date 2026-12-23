@@ -50,7 +50,7 @@ window.SGSDB = (() => {
     async signIn(email, pw) { const { data, error } = await sb.auth.signInWithPassword({ email, password: pw }); if (error) throw new Error(/invalid/i.test(error.message) ? 'Wrong username or password' : error.message); return data.user; },
     async signOut() { try { await sb.auth.signOut(); } catch (e) {} },
     async me() { const { data } = await sb.auth.getSession(); return data && data.session ? data.session.user : null; },
-    async changeOwn(pw) { const { error } = await sb.auth.updateUser({ password: pw }); if (error) throw error; },
+    async changeOwn(pw) { const { error } = await sb.auth.updateUser({ password: pw }); if (error && !(error.code === 'same_password' || /different from the old/i.test(error.message || ''))) throw error; }, /* same password = already set by an earlier attempt whose record save failed: carry on and save the record */
     async setFor(email, pw) { const { error } = await sb.rpc('admin_set_password', { p_email: email, p_pw: pw }); if (error) throw new Error(error.message); },
     async askReset(rec) { const { error } = await sb.rpc('ask_password_reset', { p_user: rec.user, p_note: rec.note || '' }); if (error) throw new Error(error.message); }
   };
