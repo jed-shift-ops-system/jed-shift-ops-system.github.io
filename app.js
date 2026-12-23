@@ -298,14 +298,17 @@ const LC_TASKS = [{ task: 'SITA', label: 'SITA' }, { task: 'SITAH', label: 'SITA
 const fSort = (x, y) => (x.d || 0) - (y.d || 0) || x.std - y.std;
 const etdOf = f => f.etd == null ? null : { ...f, std: f.etd, d: (f.d || 0) || (f.etd < f.std - 600 ? 1 : 0) };
 /* Night shift C runs past midnight: its flights after 0000z are in the NEXT day's DFS (S.dfsN), added here as day +1.
-   Each shift also lists flights it takes over (T/O, from EXT.to minutes before its start) and hands over or prepares (H/O, up to EXT.ho minutes after its end). */
-const EXT = () => ({ to: 180, ho: 120, ...((S.set && S.set.ext) || {}) });
+   Each shift also lists flights it takes over (T/O) or hands over (H/O) inside its view window (VIEW below). */
 const tMin = f => Math.floor(f.std / 100) * 60 + f.std % 100 + (f.d ? 1440 : 0);
 const shSpan = sh => { const [a, b] = S.set.win[sh], m = v => Math.floor(v / 100) * 60 + v % 100; const s0 = m(a); let e = m(b); if (e < s0) e += 1440; return [s0, e]; };
 const dayList = k => { const A = ((S.dfs && S.dfs[k]) || []), have = new Set(A.filter(f => f.d).map(f => (f.al || '') + (f.no || '') + '-' + f.std));
   const N = ((S.dfsN && S.dfsN[k]) || []).filter(f => !f.d && f.std <= 1200 && !have.has((f.al || '') + (f.no || '') + '-' + f.std)).map(f => ({ ...f, d: 1, nx: 1 }));
   return [...A, ...N]; };
-function extOf(f, sh) { const [s0, e] = shSpan(sh), t = tMin(f), x = EXT(); if (t >= s0 && t <= e) return ''; if (t >= s0 - x.to && t < s0) return 'TO'; if (t > e && t <= e + x.ho) return 'HO'; return null; }
+/* flights each shift sees (LC supervisors' times, 23DEC): A 0400-1500z, B 1200-2200z, C 2000-0600z; editable in Setup */
+const VIEW_DEF = { A: [400, 1500], B: [1200, 2200], C: [2000, 600] };
+const VIEW = sh => ((S.set && S.set.view) || VIEW_DEF)[sh] || VIEW_DEF[sh];
+const viewSpan = sh => { const [a, b] = VIEW(sh), m = v => Math.floor(v / 100) * 60 + v % 100, [s0] = shSpan(sh); let v0 = m(a), v1 = m(b); if (v0 > s0) v0 -= 1440; if (v1 < v0) v1 += 1440; return [v0, v1]; };
+function extOf(f, sh) { const [s0, e] = shSpan(sh), [v0, v1] = viewSpan(sh), t = tMin(f); if (t >= s0 && t <= e) return ''; if (t >= v0 && t < s0) return 'TO'; if (t > e && t <= v1) return 'HO'; return null; }
 const shiftDeps = sh => dayList('flights').map(f => { const x = extOf(f, sh); if (x === '') return f; const ef = etdOf(f); if (ef && extOf(ef, sh) === '') return { ...f, moved: SH_ORDER.find(z => extOf(f, z) === '') || '' }; return x ? { ...f, ext: x } : null; }).filter(Boolean).sort(fSort);
 const shiftArrs = sh => dayList('arr').filter(f => extOf(f, sh) === '').sort(fSort);
 /* LC task list: departures; XY departures grouped as one task unless the supervisor takes a flight out; arrivals only when the supervisor picks them */
@@ -1139,6 +1142,8 @@ function vSetup() {
   const st = staffOf(dirF);
   return `${usersCard()}<div class="grid g2"><form class="card" id="setF"><h2>Shift windows for flight allocation <small>by flight STD in UTC · staff duty times are local</small></h2>
    ${['A', 'B', 'C'].map(s => `<div class="fg"><div class="f"><label for="w${s}0">${SHN[s]} ${s} from</label><input id="w${s}0" inputmode="numeric" value="${esc(hhmm(S.set.win[s][0]))}"></div><div class="f"><label for="w${s}1">to</label><input id="w${s}1" inputmode="numeric" value="${esc(hhmm(S.set.win[s][1]))}"></div></div>`).join('')}
+   <h2 style="margin-top:14px">Flights each shift sees <small>takeover (T/O) before the window, handover (H/O) after it</small></h2>
+   ${['A', 'B', 'C'].map(s => `<div class="fg"><div class="f"><label for="v${s}0">${SHN[s]} ${s} shows from</label><input id="v${s}0" inputmode="numeric" value="${esc(hhmm(VIEW(s)[0]))}"></div><div class="f"><label for="v${s}1">to</label><input id="v${s}1" inputmode="numeric" value="${esc(hhmm(VIEW(s)[1]))}"></div></div>`).join('')}
    <h2 style="margin-top:14px">Email lists</h2>
    <div class="f"><label for="toLC">Load Control reports to</label><input id="toLC" value="${esc(S.set.to.LC)}" placeholder="addresses separated by commas"></div>
    <div class="f"><label for="toFIC">FIC report to</label><input id="toFIC" value="${esc(S.set.to.FIC)}"></div>
@@ -1444,7 +1449,7 @@ document.addEventListener('submit', async ev => {
   try {
     if (fm.id === 'auF') { keepAuditFields(); const st = staffOf('LC').find(s => s.id === auditDraft.staffId); localStorage.setItem('sgs-me', auditDraft.sup);
       await Store.set('audit/' + uid(), { date: S.date, month: month(), shift: S.shift, sup: auditDraft.sup, staffId: st.id, name: st.name, prn: st.id, flight: auditDraft.flight.toUpperCase(), items: auditDraft.items, action: auditDraft.action, at: nowStamp() }); Object.assign(auditDraft, { items: {}, staffId: '', flight: '', action: '' }); toast('Audit saved'); location.hash = 'shift'; }
-    if (fm.id === 'setF') { const n = v => +String(v).replace(':', '') || 0; await Store.set('settings/main', { win: Object.fromEntries(['A', 'B', 'C'].map(s => [s, [n(g('w' + s + '0')), n(g('w' + s + '1'))]])), to: { LC: g('toLC'), FIC: g('toFIC'), ALL: g('toALL') } }); toast('Settings saved'); }
+    if (fm.id === 'setF') { const n = v => +String(v).replace(':', '') || 0; await Store.set('settings/main', { win: Object.fromEntries(['A', 'B', 'C'].map(s => [s, [n(g('w' + s + '0')), n(g('w' + s + '1'))]])), view: Object.fromEntries(['A', 'B', 'C'].map(s => [s, [n(g('v' + s + '0')), n(g('v' + s + '1'))]])), to: { LC: g('toLC'), FIC: g('toFIC'), ALL: g('toALL') } }); toast('Settings saved'); }
     document.activeElement && document.activeElement.blur(); render();
   } catch (e) { toast('Not saved: ' + (e.message || e)); }
 });
