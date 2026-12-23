@@ -3053,10 +3053,11 @@ function uldSetupCard() {
     <p class="mut sm">Later: WCHR, AVI, batteries and other basement-to-aircraft items can be added as categories here. Basement sign-in stays off until it is built.</p>
     <div class="row"><button class="p">Save ULD settings</button></div></form>`;
 }
+const ULD_ON = false; // ULD plans tab hidden for now (set true to bring it back)
 VIEWS.uld = () => vUld();
-{ const _setUld = VIEWS.setup; VIEWS.setup = () => { const h = _setUld(); return isAdmin() ? h + uldSetupCard() : h; }; }
+{ const _setUld = VIEWS.setup; VIEWS.setup = () => { const h = _setUld(); return isAdmin() && ULD_ON ? h + uldSetupCard() : h; }; }
 { const _subUld = subscribe; subscribe = function () { _subUld(); Store.watchQuery('uld', 'date', S.date, d => { S.ulds = d; if (view === 'uld') render(); }); Store.watchDoc('settings/uld', d => { S.uldSet = d || {}; }); }; }
-{ const _dUld = draw; draw = function () { const n = $('#nav'); if (n && !$('#navU')) { const a = document.createElement('a'); a.href = '#uld'; a.id = 'navU'; a.textContent = 'ULD plans'; const t = $('#navT'); t ? t.after(a) : n.appendChild(a); } const u = $('#navU'); if (u) u.hidden = isStaff() || (S.func !== 'LC' && !isAdmin()); return _dUld.apply(this, arguments); }; }
+{ const _dUld = draw; draw = function () { const n = $('#nav'); if (n && !$('#navU')) { const a = document.createElement('a'); a.href = '#uld'; a.id = 'navU'; a.textContent = 'ULD plans'; const t = $('#navT'); t ? t.after(a) : n.appendChild(a); } const u = $('#navU'); if (u) u.hidden = !ULD_ON || isStaff() || (S.func !== 'LC' && !isAdmin()); if (!ULD_ON && view === 'uld') view = 'shift'; return _dUld.apply(this, arguments); }; }
 async function uldAct(a, b, t) {
   if (a === 'uldPlan') { uldPlanDlg(b.dataset.k); return true; }
   if (a === 'uldFin') { uldFinDlg(b.dataset.k); return true; }
