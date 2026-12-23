@@ -1209,9 +1209,9 @@ function parseDfsOps(rows) {
       const mid2 = r.slice(k + 1, tk).map(v => String(v == null ? '' : v).trim()).filter(Boolean);
       const reg = mid2.find(v => /^[A-Z0-9-]{4,7}$/.test(v) && /[A-Z]{2}/.test(v) && !/^[A-Z]\d{2}[A-Z0-9]$/.test(v)) || '';
       const ac = mid2.find(v => /^[A-Z]\d{2}[A-Z0-9]$/.test(v)) || '';
-      const dm = mid2.map(v => v.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/)).find(Boolean); if (dm) fdates.push(`${dm[3]}-${pad(+dm[1])}-${pad(+dm[2])}`);
-      const key = (isArr ? 'A' : 'D') + al.trim() + no + '@' + toT(r[tk]); if (seen.has(key)) return null; seen.add(key);
-      const f = { al: al.trim(), no, std: toT(r[tk]), d: 0, type: um ? 'UMRAH' : 'SKD', reg, ac };
+      const dm = mid2.map(v => v.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/)).find(Boolean), dt = dm ? `${dm[3]}-${pad(+dm[1])}-${pad(+dm[2])}` : ''; if (dt) fdates.push(dt);
+      const key = (isArr ? 'A' : 'D') + al.trim() + no + '@' + toT(r[tk]) + '#' + dt; if (seen.has(key)) return null; seen.add(key);
+      const f = { al: al.trim(), no, std: toT(r[tk]), d: 0, type: um ? 'UMRAH' : 'SKD', reg, ac }; if (dt) f.dt = dt;
       if (isArr) { f.arr = 1; f.org = place; } else f.dest = place;
       return f;
     }
@@ -1220,14 +1220,14 @@ function parseDfsOps(rows) {
   rows.forEach(r => { if (!r) return; const dp = side(r, Math.ceil(mid), r.length, false); if (dp) out.push(dp); const ar = side(r, 0, Math.ceil(mid), true); if (ar) arr.push(ar); });
   if (!out.length && !arr.length) return null;
   const cnt = {}; fdates.forEach(d => cnt[d] = (cnt[d] || 0) + 1); const top = Object.keys(cnt).sort((x, y) => cnt[y] - cnt[x])[0];
-  const res = out.slice(); res.fileDate = top || ''; res.arr = arr; return res;
+  const res = out.slice(); res.fileDate = top || ''; res.arr = arr; res.dates = Object.keys(cnt).sort(); return res;
 }
 function parseDFS(X, wb) {
   let best = { flights: [] };
   for (const name of wb.SheetNames) {
     const out = [];
     const rows = X.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: true, defval: null });
-    const ops = parseDfsOps(rows); if (ops) { if (ops.length > best.flights.length) best = { flights: ops, arr: ops.arr, sheet: name, fmt: 'ops', fileDate: ops.fileDate }; continue; }
+    const ops = parseDfsOps(rows); if (ops) { if (ops.length > best.flights.length) best = { flights: ops, arr: ops.arr, sheet: name, fmt: 'ops', fileDate: ops.fileDate, dates: ops.dates }; continue; }
     // block reader: any (airline, number, time) triples in a row, left block = SKD, right block = UMRAH
     const blocks = {};
     rows.forEach(r => { if (!r) return; for (let j = 0; j < r.length - 2; j++) { const al = r[j], no = r[j + 1], t = r[j + 2]; if (typeof al === 'string' && /^[A-Z0-9]{2}$/.test(al.trim()) && /^\d{1,4}[A-Z]?$/.test(String(no || '').trim()) && (typeof t === 'number' || /^\d{1,2}:?\d{2}$/.test(String(t || '').trim()))) { const tt = typeof t === 'number' ? (t < 1 ? Math.round(t * 1440 / 60) * 100 + Math.round(t * 1440) % 60 : t) : +String(t).replace(':', ''); (blocks[j] = blocks[j] || []).push({ al: al.trim(), no: String(no).trim(), std: tt }); j += 2; } } });
@@ -1370,6 +1370,15 @@ document.addEventListener('change', async ev => {
   }
   if (t.id === 'dfsFile' && t.files[0]) {
     try { const { X, wb } = await readSheetFile(t.files[0]); const r = parseDFS(X, wb); if (!r.flights.length) throw new Error('No departures found in this file. Use the airport DFS export (FLIGHT SCHEDULE Operationwise) saved as .xlsx, or a sheet with airline, flight number and STD columns. See "How to upload" on this page.');
+      if ((r.dates || []).length > 1) { /* one file covering several days: each day goes to its own date */
+        const base = r.fileDate || S.date, days = {}, fname = t.files[0].name; const put = (f, k) => { const dt = f.dt || base; (days[dt] = days[dt] || { flights: [], arr: [] })[k].push(f); };
+        r.flights.forEach(f => put(f, 'flights')); (r.arr || []).forEach(f => put(f, 'arr'));
+        const D = Object.keys(days).sort(), old = {}; for (const d of D) old[d] = await Store.getOnce('dfs/' + d);
+        const keep = d => old[d] && (old[d].flights || []).length > days[d].flights.length && d !== S.date;
+        openDlg(`<h3 style="margin:0">This DFS covers ${D.length} days</h3><p>Each day is saved to its own date, whichever date you are on now:</p>${D.map(d => `<div class="ev"><div style="flex:1"><b>${esc(dLabel(d))}</b> · ${days[d].flights.length} departures, ${days[d].arr.length} arrivals</div>${keep(d) ? `<span class="tag am">kept: the DFS already loaded has more flights (${old[d].flights.length})</span>` : old[d] ? '<span class="tag">replaces the loaded DFS</span>' : '<span class="tag ok">new</span>'}</div>`).join('')}<p class="mut sm">The night shift reads its flights after 0000z from the next day automatically. Allocations on flights still in the list are kept.</p><div class="f"><label for="dfsBy">Uploaded by</label><input id="dfsBy" value="${esc(me() || (SESSION && SESSION.name) || '')}"></div><div class="row" style="justify-content:flex-end"><button type="button" class="ghost" id="dCancel">Cancel</button><button class="p">Load ${D.filter(d => !keep(d)).length} day(s)</button></div>`,
+          async () => { const by = $('#dfsBy').value.trim(); for (const d of D) { if (keep(d)) continue; await Store.set('dfs/' + d, { date: d, flights: days[d].flights, arr: days[d].arr, file: fname, by, at: nowStamp() }); } toast('DFS loaded for ' + D.filter(d => !keep(d)).map(dLabel).join(' and ')); });
+        t.value = ''; return;
+      }
       openDlg(`<h3 style="margin:0">Load DFS for ${esc(dLabel(S.date))}?</h3>${r.fileDate && r.fileDate !== S.date ? `<p class="warnt"><b>Check the date:</b> this file is for ${esc(dLabel(r.fileDate))}, but you are loading it into ${esc(dLabel(S.date))}. Cancel and change the date at the top if this is wrong.</p>` : ''}<p>${r.flights.length} departures found (${r.flights.filter(f => f.type === 'UMRAH').length} Umrah)${r.arr && r.arr.length ? ` and ${r.arr.length} arrivals` : ''}.${r.fmt === 'ops' ? ' Read from the airport DFS export.' : ''} This replaces the DFS for this date. Allocations on flights that are still in the list are kept.</p><div class="f"><label for="dfsBy">Uploaded by</label><input id="dfsBy" required value="${esc(localStorage.getItem('sgs-me') || '')}"></div><div class="row" style="justify-content:flex-end"><button type="button" class="ghost" id="dCancel">Cancel</button><button class="p">Load DFS</button></div>`,
         async () => { await Store.set('dfs/' + S.date, { date: S.date, flights: r.flights, arr: r.arr || [], file: t.files[0].name, by: $('#dfsBy').value.trim(), at: nowStamp() }); toast('DFS loaded'); });
     } catch (e) { toast(e.message); } t.value = '';
