@@ -530,13 +530,29 @@ async function loadRange(force) {
 }
 const NAMES = () => { const n = {}; ['LC', 'FIC', 'DM'].forEach(f => staffOf(f).forEach(s => n[s.id] = s.name)); Object.entries((S.trn || {}).staff || {}).forEach(([id, r]) => { if (!n[id]) n[id] = r.name; }); Object.values(S.dir || {}).forEach(d => { if (d && d.id && d.name && !n[d.id]) n[d.id] = d.name; }); return new Proxy(n, { get: (t, k) => k in t ? t[k] : (isEx(k) ? exName(k) : undefined) }); };
 const SUPN = () => new Set([...staffOf('LC'), ...staffOf('FIC')].filter(isSup).map(s => s.name));
+/* Flights that change hands at a shift change: whoever has the flight when the loadsheet goes out gets the full flight;
+   the other side gets K.hoClose (default 0.25). The loadsheet counts as issued when the handover is 15 min or less before STD (rule set 23DEC26). */
+const keyMin = k => { const m = String(k).match(/-(\d{1,4})(\+?)$/); return m ? Math.floor(+m[1] / 100) * 60 + (+m[1] % 100) + (m[2] ? 1440 : 0) : null; };
+const keyBase = k => String(k).replace(/\+$/, '');
+function hoShare(a, k, D) {
+  if (/GRP|^TASK/.test(k)) return 1; const t = keyMin(k), cl = +((kpiSet().hoClose ?? 0.25)); if (t == null || !S.set || !S.set.win) return 1;
+  const [s0, e] = shSpan(a.shift);
+  if (t < s0) return cl; /* taken over after STD or within 15 min of it: closure only */
+  if (t > e) return e >= t - 15 ? 1 : cl; /* handed over: full only if the loadsheet was already out */
+  if (t - s0 < 15) { /* core flight in the first 15 min: did the previous shift already issue the loadsheet? */
+    const pd = a.shift === 'A' ? addDays(a.date, -1) : a.date, ps = a.shift === 'A' ? 'C' : a.shift === 'B' ? 'A' : 'B';
+    const p = (D.alloc || []).find(x => x.func === a.func && x.date === pd && x.shift === ps), base = keyBase(k);
+    if (p && Object.entries(p.assign || {}).some(([pk, as]) => keyBase(pk) === base && (as || []).some(y => y.role !== 'Shadow'))) return cl;
+  }
+  return 1;
+}
 function staffStats(D, f) {
   const K = kpiSet(), w = al => +(K.w[al] || 1), N = NAMES(), rows = {}, ms = periodMonths();
   const row = id => rows[id] = rows[id] || { id, name: N[id] || id, flights: 0, shadow: 0, pts: 0, byAl: {}, duty: {}, supShifts: 0, deleg: 0, shifts: new Set(), iss: { sgsDelay: 0, complaint: 0, fail: 0 }, issList: [], att: {}, otMin: 0, otN: 0, audits: 0, pLate: 0 };
   staffOf(f).forEach(st => row(st.id));
   const supName = new Set(staffOf(f).filter(isSup).map(s => s.name));
   D.alloc.filter(a => a.func === f).forEach(a => { const sk = a.date + a.shift;
-    Object.entries(a.assign || {}).forEach(([k, as]) => { const fs = (a.fst || {})[k]; if (fs === 'CANX' || fs === 'XXLD' || fs === 'DIV' || k.startsWith('TASK')) return; const al = alOfKey(k); (as || []).forEach(x => { const r = row(x.id); r.shifts.add(sk); if (x.role === 'Shadow') { r.shadow++; return; } r.flights++; r.pts += w(al); r.byAl[al] = (r.byAl[al] || 0) + 1; }); });
+    Object.entries(a.assign || {}).forEach(([k, as]) => { const fs = (a.fst || {})[k]; if (fs === 'CANX' || fs === 'XXLD' || fs === 'DIV' || k.startsWith('TASK')) return; const al = alOfKey(k); (as || []).forEach(x => { const r = row(x.id); r.shifts.add(sk); if (x.role === 'Shadow') { r.shadow++; return; } const fx = hoShare(a, k, D); r.flights++; r.pts += w(al) * fx; if (fx < 1) r.hoPart = (r.hoPart || 0) + 1; r.byAl[al] = (r.byAl[al] || 0) + 1; }); });
     Object.entries(a.duty || {}).forEach(([id, d]) => { const r = row(id); r.shifts.add(sk); r.duty[d] = (r.duty[d] || 0) + 1; if (d === 'Supervisor' && !supName.has(r.name)) r.deleg++; });
     if (a.sup) { const st = staffOf(f).find(s => s.name === a.sup); if (st) { const r = row(st.id); r.supShifts++; r.shifts.add(sk); if (!isSup(st)) r.deleg++; } } });
   D.issue.filter(i => (i.func || 'LC') === f).forEach(i => i.staff.forEach(id => { const r = row(id); r.iss[i.type] = (r.iss[i.type] || 0) + 1; r.issList.push(i); }));
@@ -654,7 +670,7 @@ function kpiOldBody(K, due, exp, soon) {
     const air = [...new Set([...((S.trn || {}).cols || []), ...((S.trn || {}).famCols || []), ...Object.keys(K.w), ...((S.dfs && S.dfs.flights) || []).map(f => f.al)].filter(Boolean))].sort();
     body = `<form class="card" id="kpiF"><h2>Airline weights <small>points per flight</small></h2><p class="mut sm" style="margin:0 0 10px">Suggested scale: 1 = only MVT and LDM · 2 = system loadsheet · 3 = manual loadsheet or many airline requirements. Airlines not set count as 1. Set "Practice loadsheet" to Monthly or Quarterly where a licence needs regular practice loadsheets.</p>
      <div class="scroll" style="max-height:52vh"><table class="stack"><thead><tr><th>Airline</th><th>Weight</th><th>Practice loadsheet</th><th>Licence type (training record)</th></tr></thead><tbody>${air.map(a => `<tr><td><b>${esc(a)}</b></td><td><input id="kw-${esc(a)}" data-al="${esc(a)}" class="kw" type="number" step="0.5" min="0" value="${esc(K.w[a] || '')}" placeholder="1" style="max-width:90px;min-height:36px"></td><td><select class="kp" data-al="${esc(a)}" aria-label="${esc(a)} practice loadsheet frequency" style="min-height:36px;max-width:140px">${Object.entries(PF).map(([v, t]) => `<option value="${v}" ${pfOf(K, a) === v ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select></td><td class="sm mut">${esc(((S.trn || {}).types || {})[a] || '')}</td></tr>`).join('')}</tbody></table></div>
-     <h2 style="margin-top:14px">Points</h2><div class="fg"><div class="f"><label for="kpP">Per practice licence, per month (quarterly = a third)</label><input id="kpP" type="number" step="0.5" value="${esc(K.pracPts)}"></div>${Object.entries(ISS).map(([k, t]) => `<div class="f"><label for="kpn-${k}">Penalty: ${esc(t)}</label><input id="kpn-${k}" type="number" step="0.5" value="${esc(K.pen[k])}"></div>`).join('')}<div class="f"><label for="kpn-pracLate">Penalty: practice loadsheet late or not delivered</label><input id="kpn-pracLate" type="number" step="0.5" value="${esc(K.pen.pracLate)}"></div></div>
+     <h2 style="margin-top:14px">Points</h2><div class="fg"><div class="f"><label for="kpP">Per practice licence, per month (quarterly = a third)</label><input id="kpP" type="number" step="0.5" value="${esc(K.pracPts)}"></div><div class="f"><label for="kpH">Shift-change flight: share for the side without the loadsheet (0–1)</label><input id="kpH" type="number" step="0.05" min="0" max="1" value="${esc(K.hoClose ?? 0.25)}"></div>${Object.entries(ISS).map(([k, t]) => `<div class="f"><label for="kpn-${k}">Penalty: ${esc(t)}</label><input id="kpn-${k}" type="number" step="0.5" value="${esc(K.pen[k])}"></div>`).join('')}<div class="f"><label for="kpn-pracLate">Penalty: practice loadsheet late or not delivered</label><input id="kpn-pracLate" type="number" step="0.5" value="${esc(K.pen.pracLate)}"></div></div>
      <button class="p">Save weights</button></form>`;
   }
   return body;
@@ -1391,7 +1407,7 @@ document.addEventListener('submit', async ev => {
   if (fm.id === 'myPwF') { ev.preventDefault(); try { await saveMyPw(); } catch (e) { toast(e.message || e); } return; }
   if (fm.id === 'logF') { ev.preventDefault(); try { await signIn($('#lu').value, $('#lp').value, $('#lw') ? $('#lw').value : ''); } catch (e) { toast(e.message); } return; }
   if (fm.id === 'kpiF') { ev.preventDefault(); const w = {}, prac = []; fm.querySelectorAll('.kw').forEach(i => { if (i.value !== '' && +i.value !== 1) w[i.dataset.al] = +i.value; }); const pf = {}; fm.querySelectorAll('.kp').forEach(i => { if (i.value) pf[i.dataset.al] = i.value; });
-    try { await Store.set('settings/kpi', { w, prac: [], pf, pracPts: +$('#kpP').value || 0, pen: Object.fromEntries([...Object.keys(ISS), 'pracLate'].map(k => [k, +$('#kpn-' + k).value || 0])) }); toast('Weights saved'); } catch (e) { toast('Not saved: ' + (e.message || e)); } return; }
+    try { await Store.set('settings/kpi', { w, prac: [], pf, pracPts: +$('#kpP').value || 0, hoClose: Math.min(1, Math.max(0, +($('#kpH') || {}).value || 0)), pen: Object.fromEntries([...Object.keys(ISS), 'pracLate'].map(k => [k, +$('#kpn-' + k).value || 0])) }); toast('Weights saved'); } catch (e) { toast('Not saved: ' + (e.message || e)); } return; }
   if (!['auF', 'setF'].includes(fm.id)) return; ev.preventDefault();
   const f = S.func, g = id => $('#' + id).value.trim();
   try {
