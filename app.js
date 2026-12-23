@@ -1641,7 +1641,7 @@ function pwReqCard() {
   return `<div class="card"><h2>Password reset requests <small>${L.length}</small></h2><p class="mut sm">The new temporary password goes only to the person's own SGS Teams chat or SGS email, so only the real owner of that account receives it. They must choose their own password at the next sign-in.</p>
     ${L.map(r => `<div class="ev"><div><b>${esc(r.name || r.user)}</b> · ${esc(emailOf(r.user))}<div class="sm mut">asked ${esc(r.at)}${r.note ? ' · ' + esc(r.note) : ''}</div></div><div class="row" style="gap:6px"><button class="sm p" data-act="stPwSend" data-u="${esc(r.user)}" data-id="${esc(r._id)}">Reset and send</button><button class="sm ghost" data-act="stPwDrop" data-id="${esc(r._id)}">Dismiss</button></div></div>`).join('')}</div>`;
 }
-const SITE_URL = () => AUTH ? 'https://jed-shift-ops-system.github.io/' : 'https://claude.ai/artifact/8bAYtXrNMLVmQgovWLBxNG';
+const SITE_URL = () => AUTH ? location.origin + '/' : 'https://claude.ai/artifact/8bAYtXrNMLVmQgovWLBxNG';
 function mailPwDlg(name, email, pw) {
   const subj = 'LC & FIC Shift System - your sign-in';
   const body = `Dear ${name},\n\nYour account on the LC & FIC Shift System has a new password.\n\nLink: ${SITE_URL()}\nUsername: ${email}\nTemporary password: ${pw}\n\nSign in on the Supervisor tab. You will be asked to choose your own password straight away.\nPlease do not share this password.\n\nRegards`;
