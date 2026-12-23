@@ -264,7 +264,7 @@ function trnLine(id) {
 
 /* ---------- flights ---------- */
 const fKey = f => f.task ? 'TASK' + f.task + '-0' : f.grp ? 'XYGRP-0' : `${f.al}${f.no}${f.arr ? 'A' : ''}-${f.std}${f.d ? '+' : ''}`;
-const fName = f => f.task ? f.label : f.grp ? `XY flights (${f.n})` : `${f.al}${f.no}${f.arr ? ' ARR' : ''}${f.ext === 'TO' ? ' (T/O)' : f.ext === 'HO' ? ' (H/O)' : ''}`;
+const fName = f => f.task ? f.label : f.grp ? `XY flights (${f.n})` : `${f.al}${f.no}${f.arr ? ' ARR' : ''}${f.ext === 'TO' ? ' (T/O)' : f.ext === 'HO' ? ' (H/O)' : ''}${f.nf ? ' · not in latest DFS' : ''}`;
 function inWindow(f, sh) {
   const [a, b] = S.set.win[sh];
   if (sh === 'C') return (!f.d && f.std >= a) || (f.d && f.std <= b);
@@ -1337,8 +1337,8 @@ document.addEventListener('click', async ev => {
   if (a === 'copyP') { const p = lastDoc.personal[+b.dataset.i]; copy(`To: ${p.email}\nSubject: ${p.subject}\n\n${p.body}`); }
   if (a === 'rExport') { const X = await loadXLSX(), m = month(), days = new Date(+m.slice(0, 4), +m.slice(5), 0).getDate(); const rows = [['PRN', 'Name', 'Group', ...Array.from({ length: days }, (_, i) => i + 1)], ...staffOf(f).map(s => [s.id, s.name, s.group || s.team || '', ...Array.from({ length: days }, (_, i) => codeFor(f, s, `${m}-${pad(i + 1)}`))])]; const wb = X.utils.book_new(); X.utils.book_append_sheet(wb, niceSheet(X, rows), f + ' ' + m); save(`${f}_Roster_${m}_with_changes.xlsx`, new Blob([X.write(wb, { type: 'array', bookType: 'xlsx' })])); }
   if (a === 'mExport') { const X = await loadXLSX(); const wb = X.utils.book_new(); X.utils.book_append_sheet(wb, niceSheet(X, [['Date', 'Name', 'PRN', 'Function', 'Duty', 'Flight', 'Reason', 'From', 'To', 'Minutes', 'Supervisor', 'Status'], ...(S.monthOT || []).sort((x, y) => x.date.localeCompare(y.date)).map(o => [o.date, o.name, o.prn, o.func, o.duty, o.flight, o.reason, o.from, o.to, +o.mins, o.sup, o.status])]), 'Overtime'); X.utils.book_append_sheet(wb, niceSheet(X, [['Date', 'PRN', 'Name', 'Function', 'Shift', 'Status', 'Remarks', 'Reported by'], ...(S.monthAtt || []).sort((x, y) => x.date.localeCompare(y.date)).map(a => [a.date, a.prn, a.name, a.func, a.duty, a.status, a.remarks, a.by])]), 'Attendance'); save(`OT_Attendance_LC_FIC_${month()}.xlsx`, new Blob([X.write(wb, { type: 'array', bookType: 'xlsx' })])); }
-  if (a === 'addFlt') formDlg('Add flight to DFS', [['al', 'Airline code', 1], ['no', 'Number', 1], ['std', 'STD (HHMM, UTC)', 1], ['type', 'Type (SKD / UMRAH)', 1, 'SKD'], ['dest', 'Destination']], async v => { const d = structuredClone(S.dfs || { date: S.date, flights: [] }); d.flights.push({ al: v.al.toUpperCase(), no: v.no, std: +v.std.replace(':', ''), d: 0, type: /UM/i.test(v.type) ? 'UMRAH' : 'SKD', dest: v.dest.toUpperCase() }); await Store.set('dfs/' + S.date, { ...d, at: nowStamp() }); });
-  if (a === 'delFlt') { const d = structuredClone(S.dfs); d.flights = d.flights.filter(x => fKey(x) !== b.dataset.k); await Store.set('dfs/' + S.date, d); }
+  if (a === 'addFlt') formDlg('Add flight to DFS', [['al', 'Airline code', 1], ['no', 'Number', 1], ['std', 'STD (HHMM, UTC)', 1], ['type', 'Type (SKD / UMRAH)', 1, 'SKD'], ['dest', 'Destination']], async v => { const d = structuredClone(S.dfs || { date: S.date, flights: [] }); const nf = { al: v.al.toUpperCase(), no: v.no, std: +v.std.replace(':', ''), d: 0, type: /UM/i.test(v.type) ? 'UMRAH' : 'SKD', dest: v.dest.toUpperCase(), man: 1 }; d.flights.push(nf); d.removed = (d.removed || []).filter(x => x !== fKey(nf)); await Store.set('dfs/' + S.date, { ...d, at: nowStamp() }); });
+  if (a === 'delFlt') { const d = structuredClone(S.dfs); d.flights = d.flights.filter(x => fKey(x) !== b.dataset.k); d.removed = [...new Set([...(d.removed || []), b.dataset.k])]; const { _id, ...dr } = d; await Store.set('dfs/' + S.date, dr); }
 });
 function keepAuditFields() { const g = id => ($('#' + id) || {}).value; if ($('#auS')) { auditDraft.staffId = g('auS'); auditDraft.flight = g('auFl'); auditDraft.action = g('auA'); auditDraft.sup = g('auSup'); } }
 let textT;
@@ -1390,13 +1390,14 @@ document.addEventListener('change', async ev => {
         const base = r.fileDate || S.date, days = {}, fname = t.files[0].name; const put = (f, k) => { const dt = f.dt || base; (days[dt] = days[dt] || { flights: [], arr: [] })[k].push(f); };
         r.flights.forEach(f => put(f, 'flights')); (r.arr || []).forEach(f => put(f, 'arr'));
         const D = Object.keys(days).sort(), old = {}; for (const d of D) old[d] = await Store.getOnce('dfs/' + d);
-        const keep = d => old[d] && (old[d].flights || []).length > days[d].flights.length && d !== S.date;
-        openDlg(`<h3 style="margin:0">This DFS covers ${D.length} days</h3><p>Each day is saved to its own date, whichever date you are on now:</p>${D.map(d => `<div class="ev"><div style="flex:1"><b>${esc(dLabel(d))}</b> · ${days[d].flights.length} departures, ${days[d].arr.length} arrivals</div>${keep(d) ? `<span class="tag am">kept: the DFS already loaded has more flights (${old[d].flights.length})</span>` : old[d] ? '<span class="tag">replaces the loaded DFS</span>' : '<span class="tag ok">new</span>'}</div>`).join('')}<p class="mut sm">The night shift reads its flights after 0000z from the next day automatically. Allocations on flights still in the list are kept.</p><div class="f"><label for="dfsBy">Uploaded by</label><input id="dfsBy" value="${esc(me() || (SESSION && SESSION.name) || '')}"></div><div class="row" style="justify-content:flex-end"><button type="button" class="ghost" id="dCancel">Cancel</button><button class="p">Load ${D.filter(d => !keep(d)).length} day(s)</button></div>`,
-          async () => { const by = $('#dfsBy').value.trim(); for (const d of D) { if (keep(d)) continue; await Store.set('dfs/' + d, { date: d, flights: days[d].flights, arr: days[d].arr, file: fname, by, at: nowStamp() }); } toast('DFS loaded for ' + D.filter(d => !keep(d)).map(dLabel).join(' and ')); });
+        const keep = d => old[d] && (old[d].flights || []).length > days[d].flights.length && d !== S.date; const M = {}; for (const d of D) M[d] = await dfsMerge(d, old[d], days[d]);
+        openDlg(`<h3 style="margin:0">This DFS covers ${D.length} days</h3><p>Each day is saved to its own date, whichever date you are on now:</p>${D.map(d => `<div class="ev"><div style="flex:1"><b>${esc(dLabel(d))}</b> · ${days[d].flights.length} departures, ${days[d].arr.length} arrivals</div>${keep(d) ? `<span class="tag am">kept: the DFS already loaded has more flights (${old[d].flights.length})</span>` : old[d] ? '<span class="tag">replaces the loaded DFS</span>' : '<span class="tag ok">new</span>'}</div>`).join('')}${D.filter(d => !keep(d)).map(d => dfsSumTxt(M[d].sum)).join('')}<p class="mut sm">The night shift reads its flights after 0000z from the next day automatically. Allocations on flights still in the list are kept.</p><div class="f"><label for="dfsBy">Uploaded by</label><input id="dfsBy" value="${esc(me() || (SESSION && SESSION.name) || '')}"></div><div class="row" style="justify-content:flex-end"><button type="button" class="ghost" id="dCancel">Cancel</button><button class="p">Load ${D.filter(d => !keep(d)).length} day(s)</button></div>`,
+          async () => { const by = $('#dfsBy').value.trim(); for (const d of D) { if (keep(d)) continue; await Store.set('dfs/' + d, { date: d, flights: M[d].flights, arr: M[d].arr, removed: M[d].removed, file: fname, by, at: nowStamp() }); } toast('DFS loaded for ' + D.filter(d => !keep(d)).map(dLabel).join(' and ')); });
         t.value = ''; return;
       }
-      openDlg(`<h3 style="margin:0">Load DFS for ${esc(dLabel(S.date))}?</h3>${r.fileDate && r.fileDate !== S.date ? `<p class="warnt"><b>Check the date:</b> this file is for ${esc(dLabel(r.fileDate))}, but you are loading it into ${esc(dLabel(S.date))}. Cancel and change the date at the top if this is wrong.</p>` : ''}<p>${r.flights.length} departures found (${r.flights.filter(f => f.type === 'UMRAH').length} Umrah)${r.arr && r.arr.length ? ` and ${r.arr.length} arrivals` : ''}.${r.fmt === 'ops' ? ' Read from the airport DFS export.' : ''} This replaces the DFS for this date. Allocations on flights that are still in the list are kept.</p><div class="f"><label for="dfsBy">Uploaded by</label><input id="dfsBy" required value="${esc(localStorage.getItem('sgs-me') || '')}"></div><div class="row" style="justify-content:flex-end"><button type="button" class="ghost" id="dCancel">Cancel</button><button class="p">Load DFS</button></div>`,
-        async () => { await Store.set('dfs/' + S.date, { date: S.date, flights: r.flights, arr: r.arr || [], file: t.files[0].name, by: $('#dfsBy').value.trim(), at: nowStamp() }); toast('DFS loaded'); });
+      const fn1 = t.files[0].name, M1 = await dfsMerge(S.date, S.dfs ? (({ _id, ...x }) => x)(S.dfs) : null, r);
+      openDlg(`<h3 style="margin:0">Load DFS for ${esc(dLabel(S.date))}?</h3>${dfsSumTxt(M1.sum)}${r.fileDate && r.fileDate !== S.date ? `<p class="warnt"><b>Check the date:</b> this file is for ${esc(dLabel(r.fileDate))}, but you are loading it into ${esc(dLabel(S.date))}. Cancel and change the date at the top if this is wrong.</p>` : ''}<p>${r.flights.length} departures found (${r.flights.filter(f => f.type === 'UMRAH').length} Umrah)${r.arr && r.arr.length ? ` and ${r.arr.length} arrivals` : ''}.${r.fmt === 'ops' ? ' Read from the airport DFS export.' : ''} This replaces the DFS for this date. Allocations on flights that are still in the list are kept.</p><div class="f"><label for="dfsBy">Uploaded by</label><input id="dfsBy" required value="${esc(localStorage.getItem('sgs-me') || '')}"></div><div class="row" style="justify-content:flex-end"><button type="button" class="ghost" id="dCancel">Cancel</button><button class="p">Load DFS</button></div>`,
+        async () => { await Store.set('dfs/' + S.date, { date: S.date, flights: M1.flights, arr: M1.arr, removed: M1.removed, file: fn1, by: $('#dfsBy').value.trim(), at: nowStamp() }); toast('DFS loaded'); });
     } catch (e) { toast(e.message); } t.value = '';
   }
 });
@@ -2708,6 +2709,52 @@ document.addEventListener('click', ev => { const b = ev.target.closest('[data-ac
 /* nav links: admins only */
 (() => { const nav = $('#nav'); if (!nav || $('#navRamp')) return; nav.insertAdjacentHTML('beforeend', '<a href="#ramp" id="navRamp" hidden title="Being built: admins only">Ramp · draft</a><a href="#basement" id="navBsmt" hidden title="Being built: admins only">Basement · draft</a>'); })();
 for (const k of Object.keys(VIEWS)) { const f0 = VIEWS[k]; VIEWS[k] = () => { ['#navRamp', '#navBsmt'].forEach(q => { const e = $(q); if (e) e.hidden = !isAdmin(); }); return f0(); }; }
+/* ---------- DFS re-upload never erases supervisor work ----------
+   A new DFS file is merged into the one already loaded for that date:
+   - a flight the supervisor added by hand stays;
+   - a flight that is allocated (or has a status) but is missing from the new file stays, marked "not in latest DFS";
+   - an allocated flight whose STD changed keeps its STD (so its allocation, logs and trip file stay linked) and gets the new time as ETD;
+   - ETDs entered by supervisors stay; flights the supervisor removed stay removed. */
+async function dfsLinked(date) {
+  const L = new Set(), add = (a, plusOnly) => { if (!a) return; for (const k of [...Object.keys(a.assign || {}).filter(k => (a.assign[k] || []).length), ...Object.keys(a.fst || {})]) { if (plusOnly) { if (k.endsWith('+')) L.add(k.slice(0, -1)); } else L.add(k); } };
+  const pd = addDays(date, -1), jobs = [];
+  for (const f of FL) { for (const sh of SH_ORDER) jobs.push(Store.getOnce(`alloc/${date}-${f}-${sh}`).then(a => add(a, false))); jobs.push(Store.getOnce(`alloc/${pd}-${f}-C`).then(a => add(a, true))); }
+  await Promise.all(jobs); return L;
+}
+async function dfsMerge(date, old, nw) {
+  const sum = { manual: 0, kept: 0, retimed: 0, etd: 0 };
+  if (!old) return { flights: nw.flights, arr: nw.arr || [], removed: [], sum };
+  const linked = await dfsLinked(date), removed = new Set(old.removed || []);
+  const id = f => `${f.al}${f.no}${f.arr ? 'A' : ''}${f.d ? '+' : ''}`;
+  const one = (O = [], N = []) => {
+    const oBy = {}; O.forEach(o => { (oBy[id(o)] = oBy[id(o)] || []).push(o); });
+    const used = new Set(), out = [];
+    N.forEach(f => { const c = (oBy[id(f)] || []).filter(o => !used.has(o)), o = c.find(x => x.std === f.std) || c[0];
+      if (!o) { out.push(f); return; } used.add(o);
+      if (o.std !== f.std && linked.has(fKey(o))) { out.push({ ...f, std: o.std, d: o.d || 0, etd: f.std, rt: 1 }); sum.retimed++; return; }
+      if (o.std === f.std && o.etd != null) { out.push({ ...f, etd: o.etd }); sum.etd++; return; }
+      out.push(f); });
+    O.forEach(o => { if (used.has(o)) return; if (o.man) { out.push(o); sum.manual++; } else if (linked.has(fKey(o))) { out.push({ ...o, nf: 1 }); sum.kept++; } });
+    return out.filter(f => !removed.has(fKey(f))).sort(fSort);
+  };
+  return { flights: one(old.flights, nw.flights), arr: one(old.arr || [], nw.arr || []), removed: [...removed], sum };
+}
+const dfsSumTxt = s => { const p = []; if (s.manual) p.push(`${s.manual} flight(s) added by a supervisor`); if (s.kept) p.push(`${s.kept} allocated flight(s) not in the new file (marked "not in latest DFS")`); if (s.retimed) p.push(`${s.retimed} allocated flight(s) with a new STD (kept with the new time as ETD)`); if (s.etd) p.push(`${s.etd} ETD(s) entered by supervisors`); return p.length ? `<p class="okline sm"><b>Kept from the loaded DFS:</b> ${p.join(' · ')}.</p>` : ''; };
+
+/* LC supervisor alert: allocated flights that the latest DFS dropped or retimed */
+function dfsAlert() {
+  if (!SESSION || isStaff() || S.func !== 'LC') return '';
+  const sh = S.shift, al = allocOf(sh, 'LC'), fst = al.fst || {};
+  const L = shiftFlights(sh).filter(f => (f.nf || f.rt) && !f.task && !/CANX|XXLD|DIV/.test(fst[fKey(f)] || '') && (al.assign[fKey(f)] || []).length && !(al.dfsAck || {})[fKey(f) + (f.nf ? 'nf' : 'rt')]);
+  if (!L.length) return '';
+  return `<div class="banner" style="border-left:4px solid var(--red)"><b>Update the allocation: ${L.length} allocated flight${L.length > 1 ? 's' : ''} changed in the latest DFS.</b>${L.map(f => { const k = fKey(f), who = (al.assign[k] || []).map(a => sn(a.id)).join(', ');
+    return `<div class="row" style="gap:6px;margin-top:6px;align-items:center;flex-wrap:wrap"><span style="flex:1"><b>${esc(f.al + f.no)}</b> ${hhmm(f.std)} · ${f.nf ? 'not in the latest DFS (deleted or cancelled?)' : `new time ${hhmm(f.etd)}${f.moved ? ' · now outside this shift' : ''}`} · allocated to ${esc(who)}</span>${f.nf ? `<button class="sm p" data-act="dfsCanx" data-k="${esc(k)}">Set CANX and free the staff</button>` : ''}<button class="sm ghost" data-act="dfsAck" data-k="${esc(k)}" data-t="${f.nf ? 'nf' : 'rt'}">Checked, keep as is</button></div>`; }).join('')}</div>`;
+}
+document.addEventListener('click', ev => { const b = ev.target.closest('[data-act="dfsCanx"],[data-act="dfsAck"]'); if (!b) return; const al = structuredClone(allocOf(S.shift, 'LC')), k = b.dataset.k;
+  if (b.dataset.act === 'dfsCanx') { al.fst = { ...(al.fst || {}), [k]: 'CANX' }; toast('Set to CANX: the staff are free for other flights'); }
+  else { al.dfsAck = { ...(al.dfsAck || {}), [k + b.dataset.t]: me() || SESSION.name }; }
+  saveAlloc(al); render(); });
+for (const v of ['shift', 'flights']) { const f0 = VIEWS[v]; VIEWS[v] = () => { const h = f0(), a = dfsAlert(); return a ? a + h : h; }; }
 /* ---------- routing & boot ---------- */
 const route = () => { let h = location.hash.slice(1); h = ALIAS[h] || h; view = VIEWS[h] ? h : 'shift'; render(); };
 window.addEventListener('hashchange', route);
