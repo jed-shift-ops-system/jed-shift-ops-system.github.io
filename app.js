@@ -27,7 +27,7 @@ const FL = ['LC', 'FIC'];
 // Never shown in operational rosters: department manager and admin staff (by PRN), plus manager / admin groups
 const EXCL = new Set(); // filled from settings/private after sign-in
 const exclGroup = g => /(^|_)DM(_C)?$|LC_DM|_SUP_O$/i.test(g || '');
-const DEF_SET = { win: { A: [500, 1459], B: [1500, 2259], C: [2300, 459] }, to: { LC: '', FIC: '', ALL: '' } };
+const DEF_SET = { win: { A: [400, 1159], B: [1200, 1959], C: [2000, 359] }, to: { LC: '', FIC: '', ALL: '' } };
 
 /* ---------- state ---------- */
 const S = { users: {}, usersLoaded: false, clog: [], issues: [], monthIss: [], kpiSet: null, prac: {}, lead: {},
@@ -77,15 +77,17 @@ const Store = {
 /* ---------- imported back data (read-only, from email reports) ----------
    hist/<YYYY-MM>.json holds {path: doc}. A day that has live data in a collection
    uses the live data only; editing an imported record saves it to the live db. */
+// an empty month list (e.g. read before the sign-in finished) is not kept, so the next read tries again
 const Hist = {
   idx: null, m: {}, p: {},
-  async index() { if (this.idx) return this.idx; if (AUTH) { if (!SESSION) return new Set(); const d = await Store.getOnce0('hist/index'); return this.idx = new Set(Array.isArray(d) ? d : (d && d.months) || []); } try { this.idx = new Set(await (await fetch('hist/index.json')).json()); } catch (e) { this.idx = new Set(); } return this.idx; },
+  async index() { if (this.idx) return this.idx; if (AUTH) { if (!SESSION) return new Set(); const d = await Store.getOnce0('hist/index'); const ix = new Set(Array.isArray(d) ? d : (d && d.months) || []); if (ix.size) this.idx = ix; return ix; } try { this.idx = new Set(await (await fetch('hist/index.json')).json()); } catch (e) { this.idx = new Set(); } return this.idx; },
   async month(m) {
     if (!m || !/^\d{4}-\d{2}$/.test(m)) return {};
     if (AUTH && !SESSION) return {};
     if (this.m[m]) return this.m[m]; if (this.p[m]) return this.p[m];
-    return this.p[m] = (async () => { const ix = await this.index(); let d = {}; if (ix.has(m)) { try { d = AUTH ? ((await Store.getOnce0('hist/' + m)) || {}) : await (await fetch('hist/' + m + '.json')).json(); } catch (e) { d = {}; } } this.m[m] = d; return d; })();
+    return this.p[m] = (async () => { const ix = await this.index(); let d = null; if (ix.has(m)) { try { d = AUTH ? await Store.getOnce0('hist/' + m) : await (await fetch('hist/' + m + '.json')).json(); } catch (e) { d = null; } } if (d) this.m[m] = d; else delete this.p[m]; return d || {}; })();
   },
+  reset() { this.idx = null; this.m = {}; this.p = {}; },
   monthOf(path) { const x = String(path).match(/(\d{4}-\d{2})-\d{2}/); return x ? x[1] : ''; },
   async doc(path) { const d = await this.month(this.monthOf(path)); return d[path] ? { ...d[path] } : null; },
   async query(coll, field, val) {
@@ -555,7 +557,7 @@ Store.queryOnce0 = function (coll, field, val) {
 };
 let RD = { key: '', data: null, loading: false };
 async function loadRange(force) {
-  const ms = periodMonths(), key = ms.join(','); if (RD.loading === key || (!force && RD.key === key && RD.data)) return;
+  if (force) Hist.reset(); const ms = periodMonths(), key = ms.join(','); if (RD.loading === key || (!force && RD.key === key && RD.data)) return;
   RD = { key, data: null, loading: key }; render();
   const C = ['alloc', 'att', 'ot', 'delay', 'issue', 'audit', 'shiftlog', 'lead', 'changelog', 'flog', 'occ', 'req', 'ack', 'efile', 'scan'], D = Object.fromEntries(C.map(c => [c, []]));
   await Promise.all(ms.flatMap(m => C.map(c => Store.queryOnce(c, 'month', m).then(r => D[c].push(...r)))));
@@ -648,7 +650,7 @@ function vKpi() {
     if (!D) body = wait; else { const lc = staffStats(D, 'LC'), fa = D.alloc, shifts = new Set(fa.map(a => a.date + a.shift + a.func)).size, flN = lc.reduce((s, r) => s + r.flights, 0), otm = D.ot.reduce((s, o) => s + (+o.mins || 0), 0), byT = t => D.issue.filter(i => i.type === t).length, A = s => D.att.filter(a => a.status === s).length;
       const tile = (n, t, c = '') => `<div class="kpi ${c}"><b>${n}</b><span>${esc(t)}</span></div>`;
       body = `<section class="kpis tk2" style="margin:0 0 14px">${tile(shifts, 'Shift allocations saved')}${tile(flN, 'LC flight assignments')}${tile(lc.reduce((s, r) => s + r.shadow, 0), 'Shadow assignments')}${tile(D.shiftlog.filter(l => l.handover && l.handover.done).length + ' / ' + D.shiftlog.length, 'Shifts handed over / recorded')}
-        ${tile(D.issue.length, 'Flight issues', D.issue.length ? 'warn' : 'good')}${tile(byT('sgsDelay'), 'LS delays, SGS related', byT('sgsDelay') ? 'warn' : 'good')}${tile(byT('complaint'), 'Airline complaints', byT('complaint') ? 'warn' : 'good')}${tile(D.delay.length, 'Delays logged')}
+        ${tile(D.issue.length, 'Flight issues', D.issue.length ? 'warn' : 'good')}${tile(byT('sgsDelay'), 'LS delays, SGS related', byT('sgsDelay') ? 'warn' : 'good')}${tile(byT('complaint'), 'Airline complaints', byT('complaint') ? 'warn' : 'good')}${tile(D.delay.length, 'Delays logged')}${tile(D.delay.filter(d => d.lc && (d.lc.code || d.lc.time)).length, 'Delays recorded by Load Control')}${tile(D.delay.filter(d => d.fic && d.fic.chg).length, 'Delays chargeable on SGS (FIC)', '')}${tile(D.delay.filter(d => d.imp).length + D.alloc.filter(a => a.imp).length, 'Imported past records in this period')}
         ${tile(otH(otm), 'Overtime hours (' + D.ot.length + ' entries)')}${tile(A('NO SHOW') + A('SICK LEAVE') + A('SICK ON DUTY'), 'No show + sick', (A('NO SHOW') + A('SICK LEAVE')) ? 'warn' : '')}${tile(A('EXCUSE IN') + A('EXCUSE OUT'), 'Excuses')}${tile(A('VAC'), '1-day vacations')}
         ${tile(D.audit.length, 'LC shift audits')}${tile(D.lead.length, 'Supervisor / DM changes')}${tile(delegations(D).filter(x => /Delegated|Acting/.test(x.what)).length, 'Staff delegated as supervisor')}${tile(exp.length, 'Licences / DG expired', exp.length ? 'warn' : 'good')}</section>
         <div class="grid g2" style="margin-top:0"><div class="card"><h2>Most issues <small>staff</small></h2>${(() => { const L = [...lc, ...staffStats(D, 'FIC')].filter(r => r.issList.length).sort((a, b) => b.issList.length - a.issList.length).slice(0, 8); return L.length ? L.map(r => `<div class="al"><span class="dot"></span><div><b>${esc(r.name)}</b> · ${r.issList.length} issue(s): ${esc(Object.entries(r.iss).filter(x => x[1]).map(([k, n]) => ISS[k].split(',')[0] + ' ' + n).join(', '))}</div></div>`).join('') : '<p class="mut">No issues recorded in this period.</p>'; })()}</div>
@@ -722,12 +724,24 @@ function kpiWhoDlg(id) {
 }
 
 /* ---------- rendering ---------- */
-let view = 'shift', rT;
+let view = 'shift', rT, ptrDown = false, ptrMissed = false;
 const render = () => { cancelAnimationFrame(rT); rT = requestAnimationFrame(draw); };
 const VIEWS = { shift: () => vShift(), flights: () => vFlights(), roster: () => vRoster(), training: () => vTraining(), audit: () => vAudit(), exports: () => vExports(), setup: () => vSetup(), log: () => vLog(), kpi: () => vKpi() };
 const ALIAS = { today: 'shift', allocation: 'flights', people: 'shift', fic: 'flights' };
 let focusId = null;
+/* unsaved edits survive a redraw: values typed or picked in #main are kept until the form is saved or the page changes */
+const dirtyV = new Map(); let dirtyView = '';
+const fKeyOf = el => el.id || (el.dataset && el.dataset.al ? el.className + '|' + el.dataset.al : '');
+document.addEventListener('input', ev => { const t = ev.target; if (!$('#main').contains(t) || !/INPUT|TEXTAREA|SELECT/.test(t.tagName) || /password|file/.test(t.type) || t.closest('dialog')) return; const k = fKeyOf(t); if (k) dirtyV.set(k, t.type === 'checkbox' || t.type === 'radio' ? t.checked : t.value); }, true);
+document.addEventListener('change', ev => { const t = ev.target; if (!$('#main').contains(t) || !/INPUT|TEXTAREA|SELECT/.test(t.tagName) || /password|file/.test(t.type)) return; const k = fKeyOf(t); if (k) dirtyV.set(k, t.type === 'checkbox' || t.type === 'radio' ? t.checked : t.value); }, true);
+document.addEventListener('submit', ev => { const f = ev.target; if (!f.closest || !f.closest('#main')) return; setTimeout(() => f.querySelectorAll('input,select,textarea').forEach(el => dirtyV.delete(fKeyOf(el))), 0); }, true);
+function keepDirty() {
+  const dv = [view, S.date, S.shift, S.func].join('|'); if (dirtyView !== dv) { dirtyV.clear(); dirtyView = dv; return; }
+  if (!dirtyV.size) return;
+  $('#main').querySelectorAll('input,select,textarea').forEach(el => { const k = fKeyOf(el); if (!k || !dirtyV.has(k)) return; const v = dirtyV.get(k); if (el.type === 'checkbox' || el.type === 'radio') el.checked = !!v; else el.value = v; });
+}
 function draw() {
+  if (ptrDown) { ptrMissed = true; return; } // finish the click first
   const a = document.activeElement; if (a && a.id && $('#main').contains(a) && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) return; // never rebuild under a focused field
   if (!SESSION && $('#logF') && ($('#lp') || {}).value) return; // keep a typed password: background reloads must not wipe the sign-in form
   document.querySelectorAll('#cShift button').forEach(b => b.setAttribute('aria-pressed', b.dataset.s === S.shift));
@@ -745,6 +759,7 @@ function draw() {
   const stf = SESSION.role === 'staff'; ['#nav', '#cFunc', '#cShift', '#cDate'].forEach(q => { const e = $(q); if (e) e.style.display = stf ? 'none' : ''; }); if (stf) view = 'me'; else if (view === 'me') { const h = location.hash.slice(1); view = h && h !== 'me' && VIEWS[h] ? h : 'shift'; }
   if (!VIEWS[view]) view = 'shift';
   $('#main').innerHTML = html + VIEWS[view]();
+  keepDirty();
   if (focusId) { const el = document.getElementById(focusId); if (el) el.focus(); focusId = null; }
 }
 const noRoster = f => `<div class="empty">No ${esc(FUNCS[f].name)} roster loaded for ${esc(month())}. <a href="#roster">Upload the monthly roster</a>.</div>`;
@@ -1175,12 +1190,17 @@ function vExports() {
 
 /* 8. Setup */
 let dirF = 'LC';
+/* time box in UTC with the Saudi time (UTC+3) shown beside it, updated as you type */
+const ltOf = v => { const n = +String(v).replace(':', ''); if (!/^\d{1,4}$/.test(String(v).replace(':', '').trim()) || n % 100 > 59 || n > 2359) return ''; const m = (Math.floor(n / 100) * 60 + n % 100 + 180) % 1440; return pad(Math.floor(m / 60)) + pad(m % 60); };
+const utcBox = (id, v) => `<div style="display:flex;align-items:center;gap:6px"><input id="${id}" inputmode="numeric" value="${esc(hhmm(v))}" style="max-width:90px" oninput="this.parentNode.querySelector('.ltv').textContent=(window.sgsLtOf(this.value)||'--')+' Saudi'"><b class="sm">UTC</b><span class="mut sm ltv">${esc(ltOf(hhmm(v)) || '--')} Saudi</span></div>`;
+window.sgsLtOf = ltOf;
 function vSetup() {
   const st = staffOf(dirF);
   return `${usersCard()}<div class="grid g2"><form class="card" id="setF"><h2>Shift windows for flight allocation <small>by flight STD in UTC · staff duty times are local</small></h2>
-   ${['A', 'B', 'C'].map(s => `<div class="fg"><div class="f"><label for="w${s}0">${SHN[s]} ${s} from</label><input id="w${s}0" inputmode="numeric" value="${esc(hhmm(S.set.win[s][0]))}"></div><div class="f"><label for="w${s}1">to</label><input id="w${s}1" inputmode="numeric" value="${esc(hhmm(S.set.win[s][1]))}"></div></div>`).join('')}
+   <p class="mut sm" style="margin:0 0 8px">Main duty shifts (Saudi time): A 0700-1600 · B 1500-0000 · C 2300-0800. Enter the windows in UTC (Saudi time minus 3 hours); the Saudi time is shown beside each box.</p>
+   ${['A', 'B', 'C'].map(s => `<div class="fg"><div class="f"><label for="w${s}0">${SHN[s]} ${s} from (UTC)</label>${utcBox('w' + s + '0', S.set.win[s][0])}</div><div class="f"><label for="w${s}1">to (UTC)</label>${utcBox('w' + s + '1', S.set.win[s][1])}</div></div>`).join('')}
    <h2 style="margin-top:14px">Flights each shift sees <small>takeover (T/O) before the window, handover (H/O) after it</small></h2>
-   ${['A', 'B', 'C'].map(s => `<div class="fg"><div class="f"><label for="v${s}0">${SHN[s]} ${s} shows from</label><input id="v${s}0" inputmode="numeric" value="${esc(hhmm(VIEW(s)[0]))}"></div><div class="f"><label for="v${s}1">to</label><input id="v${s}1" inputmode="numeric" value="${esc(hhmm(VIEW(s)[1]))}"></div></div>`).join('')}
+   ${['A', 'B', 'C'].map(s => `<div class="fg"><div class="f"><label for="v${s}0">${SHN[s]} ${s} shows from (UTC)</label>${utcBox('v' + s + '0', VIEW(s)[0])}</div><div class="f"><label for="v${s}1">to (UTC)</label>${utcBox('v' + s + '1', VIEW(s)[1])}</div></div>`).join('')}
    <h2 style="margin-top:14px">Email lists</h2>
    <div class="f"><label for="toLC">Load Control reports to</label><input id="toLC" value="${esc(S.set.to.LC)}" placeholder="addresses separated by commas"></div>
    <div class="f"><label for="toFIC">FIC report to</label><input id="toFIC" value="${esc(S.set.to.FIC)}"></div>
@@ -1497,7 +1517,11 @@ document.addEventListener('submit', async ev => {
     document.activeElement && document.activeElement.blur(); render();
   } catch (e) { toast('Not saved: ' + (e.message || e)); }
 });
-document.addEventListener('focusout', () => setTimeout(() => { if (!document.activeElement || !$('#main').contains(document.activeElement) || !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) render(); }, 50));
+// never redraw while a mouse button or finger is down: a redraw between press and release swallowed the click on Save and the form fell back to the old values
+document.addEventListener('pointerdown', () => { ptrDown = true; }, true);
+const ptrUp = () => { if (!ptrDown) return; setTimeout(() => { ptrDown = false; if (ptrMissed) { ptrMissed = false; render(); } }, 0); };
+document.addEventListener('pointerup', ptrUp, true); document.addEventListener('pointercancel', ptrUp, true);
+document.addEventListener('focusout', ev => { const r = ev.relatedTarget; if (r && r.closest && r.closest('#main form')) return; setTimeout(() => { if (ptrDown) { ptrMissed = true; return; } if (!document.activeElement || !$('#main').contains(document.activeElement) || !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) render(); }, 50); });
 $('#cShift').addEventListener('click', ev => { const b = ev.target.closest('button'); if (!b) return; S.shift = b.dataset.s; exShift = null; savePrefs(); render(); });
 
 let dl = null;
