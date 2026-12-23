@@ -235,6 +235,36 @@
     return { title: 'LC Shift Audit ' + dmy(c.date), file: 'LC_Shift_Audit_' + dmy(c.date), body: b, text, sheets: [{ name: 'Audit', rows }] };
   }
 
-  const api = { CSS, wrap, dmy, dayName, AUDIT, shiftReport, lcReport, lcAllocation, ficReport, otForm, attendance, auditRecord };
+
+  /* 7. ULD / basement baggage plans (one flight or all flights of a day) */
+  function uldReport(c) {
+    const one = c.plans.length === 1, P = c.plans;
+    let b = head(c.logo, 'ULD / Basement Baggage Plan', (one ? P[0].flt + ' · ' : '') + dayName(c.date) + ' ' + dmy(c.date));
+    let text = `ULD BAGGAGE PLAN ${dmy(c.date)}\n`;
+    const mism = P.filter(u => u.check && u.check.length).length;
+    if (!one) b += `<div class="meta"><span><b>Flights</b> ${P.length}</span><span><b>With LC plan</b> ${P.filter(u => u.plan).length}</span><span><b>With basement final</b> ${P.filter(u => u.fin).length}</span><span><b>Plan ≠ final</b> ${mism}</span></div>`;
+    const S1 = [['Flight', 'STD', 'Dest', 'A/C', 'Booked', 'Plan ULDs', 'Final ULDs', 'Bags', 'Zamzam', 'Total pcs', 'Plan vs final', 'Parking', 'Belt', 'First pcs', 'Last pcs', 'Plan by', 'Final by']];
+    const S2 = [['Flight', 'No.', 'ULD type', 'Category', 'Note']], S3 = [['Flight', 'Released', 'Type', 'ULD no.', 'Baggage', 'Zamzam', 'Total pcs', 'Category']], S4 = [['Flight', 'Note', 'By', 'At']];
+    const std = v => v == null ? '' : String(v).padStart(4, '0');
+    for (const u of P) {
+      const p = u.plan, f = u.fin, ck = u.check, pn = p ? p.lines.reduce((n, l) => n + (+l.n || 0), 0) : 0;
+      const ckT = ck == null ? '-' : ck.length ? ck.map(r => `${r.cat}: plan ${r.plan} / final ${r.fin}`).join(' · ') : 'Matches';
+      b += `<h2>${e(u.flt)} · STD ${e(std(u.std))} · ${e(u.dest || '')}${u.ac ? ' · ' + e(u.ac) : ''}</h2>`;
+      b += `<div class="meta"><span><b>Plan</b> ${p ? pn + ' ULD' : 'not entered'}</span><span><b>Final</b> ${f ? f.ulds.length + ' ULD · ' + u.tot.pcs + ' pcs' : 'not entered'}</span><span><b>Plan vs final</b> ${ck == null ? '-' : ck.length ? '<span class="bad">' + e(ckT) + '</span>' : '<span class="ok">Matches</span>'}</span>${f ? `<span><b>Parking</b> ${e(f.park || '-')}</span><span><b>Belt</b> ${e(f.belt || '-')}</span><span><b>First / last pcs</b> ${e(f.first || '-')} / ${e(f.last || '-')}</span>` : ''}${u.scans ? `<span><b>Photo of final sheet</b> ${u.scans}</span>` : ''}</div>`;
+      b += '<h3>Load Control plan</h3>' + (p ? tbl(['No.', 'ULD type', 'Category', 'Note'], p.lines.map(l => [l.n, l.type, H(`<b>${e(l.cat)}</b>`), l.note || ''])) + `<div class="muted">${p.booked ? 'Booked / conx: ' + e(p.booked) + ' · ' : ''}${p.note ? e(p.note) + ' · ' : ''}✎ ${e(p.by)} · ${e(p.at)}${p.edBy ? ' · edited by ' + e(p.edBy) + ' · ' + e(p.edAt) : ''}</div>` : '<div class="box muted">No plan entered</div>');
+      b += '<h3>Basement final</h3>' + (f ? tbl(['#', 'Released', 'Type', 'ULD no.', 'Baggage', 'Zamzam', 'Total pcs', 'Category'], [...f.ulds.map((x, i) => [String(i + 1), x.rel || '', x.type, x.no || '', x.bags || '', x.zam || '', x.pcs || '', H(`<b>${e(x.cat)}</b>`)]), ['', '', '', H('<b>Total</b>'), String(u.tot.bags), String(u.tot.zam), H(`<b>${u.tot.pcs}</b>`), '']]) + `<div class="muted">${f.staff ? 'Staff: ' + e(f.staff) + ' · ' : ''}${f.note ? e(f.note) + ' · ' : ''}✎ ${e(f.by)} · ${e(f.at)}${f.edBy ? ' · edited by ' + e(f.edBy) + ' · ' + e(f.edAt) : ''}</div>` : '<div class="box muted">Waiting for the basement final</div>');
+      if ((u.com || []).length) b += '<h3>Notes and issues</h3>' + tbl(['Note', 'By', 'At'], u.com.map(x => [H(nl(x.t)), x.by, x.at]));
+      text += `\n${u.flt} STD ${std(u.std)} ${u.dest || ''}\n  PLAN: ${p ? p.lines.map(l => `${l.n} ${l.type} ${l.cat}${l.note ? ' (' + l.note + ')' : ''}`).join(', ') : 'none'}\n  FINAL: ${f ? f.ulds.map(x => `${x.type}${x.no} ${x.cat} ${x.pcs || ''}`).join(', ') + ` | ${u.tot.pcs} pcs` : 'none'}\n  CHECK: ${ckT}` + ((u.com || []).length ? '\n  NOTES: ' + u.com.map(x => `${x.t} [${x.by}]`).join(' / ') : '') + '\n';
+      S1.push([u.flt, std(u.std), u.dest || '', u.ac || '', p ? p.booked || '' : '', p ? pn : '', f ? f.ulds.length : '', f ? u.tot.bags : '', f ? u.tot.zam : '', f ? u.tot.pcs : '', ckT, f ? f.park : '', f ? f.belt : '', f ? f.first : '', f ? f.last : '', p ? p.by : '', f ? f.by : '']);
+      (p ? p.lines : []).forEach(l => S2.push([u.flt, +l.n || 0, l.type, l.cat, l.note || '']));
+      (f ? f.ulds : []).forEach(x => S3.push([u.flt, x.rel || '', x.type, x.no || '', +x.bags || 0, +x.zam || 0, +x.pcs || 0, x.cat]));
+      (u.com || []).forEach(x => S4.push([u.flt, x.t, x.by, x.at]));
+    }
+    b += `<div class="sig"><div>LC agent / supervisor</div><div>Basement group leader</div><div>Basement supervisor</div></div>` + foot('ULD-' + dmy(c.date), c.generated);
+    const file = (one ? 'ULD_Plan_' + P[0].flt + '_' : 'ULD_Plans_') + dmy(c.date);
+    return { title: 'ULD Plans ' + dmy(c.date), file, body: b, text, sheets: [{ name: 'Summary', rows: S1 }, { name: 'LC plan lines', rows: S2 }, { name: 'Basement final ULDs', rows: S3 }, { name: 'Notes', rows: S4 }] };
+  }
+
+  const api = { CSS, wrap, dmy, dayName, AUDIT, uldReport, shiftReport, lcReport, lcAllocation, ficReport, otForm, attendance, auditRecord };
   if (typeof module !== 'undefined') module.exports = api; else root.DOCS = api;
 })(this);
