@@ -113,6 +113,9 @@
   /* 0. Unified LC + FIC shift report (each function feeds its own part) */
   function shiftReport(c) {
     const st = o => o ? `${o.by || '-'}${o.at ? ' · ' + o.at : ''}` : '';
+    const amdS = (x, k) => `${x.code || '-'} ${x.time || '-'} ${(k === 'lc' ? x.reason : x.text) || ''}`.trim();
+    const amdH = (x, k) => { if (!x || !x.amd || !(x.hist || []).length) return ''; return `<div class="muted"><span class="bad">${x.amd.fix ? 'Corrected' : 'Amended'}${x.hist.length > 1 ? ' ×' + x.hist.length : ''}</span>${x.amd.inf ? ' · informed by <b>' + e(x.amd.inf) + '</b>' : ''}${x.amd.note ? ' · ' + e(x.amd.note) : ''}</div>` + x.hist.map((v, i) => `<div class="muted">Earlier ${i + 1}: ${e(amdS(v, k))} · ✎ ${e(st(v))}</div>`).join(''); };
+    const amdT = (x, k) => (x && x.amd && (x.hist || []).length) ? ` | ${x.amd.fix ? 'CORRECTED' : 'AMENDED'}${x.amd.inf ? ' info from ' + x.amd.inf : ''}${x.amd.note ? ' (' + x.amd.note + ')' : ''}; earlier: ${x.hist.map(v => amdS(v, k)).join(' / ')}` : '';
     const yes = (o, lbl) => o ? `<span class="ok">✓</span> ${e(lbl)} <span class="muted">(${e(o.by || '-')})</span>` : `<span class="bad">✗</span> <span class="muted">${e(lbl)}</span>`;
     const hov = p => p.handover && p.handover.done ? p.handover : null;
     const dev = q => q.status !== 'OK' || (q.remarks || '').trim();
@@ -129,13 +132,17 @@
     text += '\nSHIFTS\n' + c.shifts.map(x => `${x.name} (${x.code}): LC ${x.lcSup || '-'} | FIC ${x.ficSup || '-'} | TRC DM ${x.dm.join(' / ') || '-'}`).join('\n') + '\n';
     // 2. delays
     const dRows = c.delays.map(d => { const l = d.lc, f = d.fic; return [H(`<b>${e(d.flt)}</b>`), d.shift || '-',
-      l ? H(`<b>${e(l.code)}</b> · ${e(l.time)} · ${e(l.reason)}<div class="muted">Airline: ${e(l.given || '-')} · SGS confirmed: ${e(l.conf || '-')} · MVT ${l.mvt ? '<span class="ok">sent</span>' : '<span class="bad">not ticked</span>'}</div><div class="muted">✎ ${e(st(l))}</div>`) : H('<span class="muted">waiting for LC</span>'),
-      f ? H(`<b>${e(f.code)}</b> · ${e(f.time)} · ${nl(f.text)}<div>${f.chg ? '<span class="bad">SGS chargeable</span>' : '<span class="muted">not SGS chargeable</span>'}</div><div class="muted">✎ ${e(st(f))}</div>`) : H('<span class="muted">waiting for FIC</span>')]; });
+      l ? H(`<b>${e(l.code)}</b> · ${e(l.time)} · ${e(l.reason)}<div class="muted">Airline: ${e(l.given || '-')} · SGS confirmed: ${e(l.conf || '-')} · MVT ${l.mvt ? '<span class="ok">sent</span>' : '<span class="bad">not ticked</span>'}</div><div class="muted">✎ ${e(st(l))}</div>${amdH(l, 'lc')}`) : H('<span class="muted">waiting for LC</span>'),
+      f ? H(`<b>${e(f.code)}</b> · ${e(f.time)} · ${nl(f.text)}<div>${f.chg ? '<span class="bad">SGS chargeable</span>' : '<span class="muted">not SGS chargeable</span>'}</div><div class="muted">✎ ${e(st(f))}</div>${amdH(f, 'fic')}`) : H('<span class="muted">waiting for FIC</span>')]; });
     b += '<h2>2 · Delays</h2>' + tbl(['Flight', 'Shift', 'Load Control part', 'FIC part (final in FIDS)'], dRows, 'No delays recorded');
-    text += '\nDELAYS\n' + (c.delays.length ? c.delays.map(d => `${d.flt} (${d.shift || '-'})\n  LC: ${d.lc ? `${d.lc.code} ${d.lc.time} ${d.lc.reason} | airline ${d.lc.given || '-'} | SGS ${d.lc.conf || '-'} | MVT ${d.lc.mvt ? 'sent' : 'NOT ticked'} [${d.lc.by}]` : 'pending'}\n  FIC: ${d.fic ? `${d.fic.code} ${d.fic.time} ${d.fic.text} | ${d.fic.chg ? 'SGS chargeable' : 'not SGS chargeable'} [${d.fic.by}]` : 'pending'}`).join('\n') : 'NIL') + '\n';
+    text += '\nDELAYS\n' + (c.delays.length ? c.delays.map(d => `${d.flt} (${d.shift || '-'})\n  LC: ${d.lc ? `${d.lc.code} ${d.lc.time} ${d.lc.reason} | airline ${d.lc.given || '-'} | SGS ${d.lc.conf || '-'} | MVT ${d.lc.mvt ? 'sent' : 'NOT ticked'} [${d.lc.by}]${amdT(d.lc, 'lc')}` : 'pending'}\n  FIC: ${d.fic ? `${d.fic.code} ${d.fic.time} ${d.fic.text} | ${d.fic.chg ? 'SGS chargeable' : 'not SGS chargeable'} [${d.fic.by}]${amdT(d.fic, 'fic')}` : 'pending'}`).join('\n') : 'NIL') + '\n';
+    // 3. aircraft repositions (FIC)
+    const rp = c.repos || [];
+    b += '<h2>3 · Aircraft repositions (FIC)</h2>' + tbl(['Shift', 'Time (UTC)', 'Flight / aircraft', 'Old parking', 'New parking', 'Tow / taxi', 'Information received from', 'Entered by'], rp.map(r => [r.shift || '-', r.time || '-', [r.flt, r.reg].filter(Boolean).join(' · ') || '-', r.from, H(`<b>${e(r.to)}</b>`), r.how || '', H(`${e(r.inf || '-')}${r.note ? `<div class="muted">${nl(r.note)}</div>` : ''}`), st(r) + (r.edBy ? ` · edited by ${r.edBy}` : '')]), 'No repositions');
+    text += '\nAIRCRAFT REPOSITIONS\n' + (rp.map(r => `${r.shift || '-'} ${r.time || ''} ${[r.flt, r.reg].filter(Boolean).join(' ')} ${r.from} > ${r.to} (${r.how || ''}) info from ${r.inf || '-'}${r.note ? ' - ' + r.note : ''} [${r.by || '-'}]`).join('\n') || 'NIL') + '\n';
     // 3. per-shift log
     const evSh = [['Shift', 'Function', 'Type', 'Entry', 'Entered by', 'Time']], alSh = [['Shift', 'Name', 'Code', 'Assignment']];
-    b += '<h2>3 · Shift logs</h2>';
+    b += '<h2>4 · Shift logs</h2>';
     if (!shown.length) b += '<div class="box muted">Nothing entered yet</div>';
     for (const x of shown) {
       const posTxt = ['SITA', 'RADIO', 'FLYNAS', 'O.C.C'].filter(p => (x.pos[p] || []).length).map(p => `${p}: ${x.pos[p].join(' / ')}`).join(' · ');
@@ -158,21 +165,23 @@
       x.rows.forEach(r => alSh.push([x.sh, r.name, r.code, r.assign]));
     }
     // 4. devices once
-    b += '<h2>4 · Devices and vehicles · end of day</h2>';
+    b += '<h2>5 · Devices and vehicles · end of day</h2>';
     if (!c.equipEnd.length) b += '<div class="box muted">No list kept yet</div>';
     c.equipEnd.forEach(q => { b += `<h3>${e(q.func)} · last checked ${q.chk ? e(st(q.chk)) : 'not confirmed'} (shift ${e(q.sh)})</h3>` + tbl(['Item', 'Status', 'Remarks'], q.items.map(i => [i.item, H(`<span class="${i.status === 'OK' ? 'ok' : 'bad'}">${e(i.status)}</span>`), i.remarks || ''])); });
     const eqSh = [['Function', 'Item', 'Status', 'Remarks', 'Last checked by']]; c.equipEnd.forEach(q => q.items.forEach(i => eqSh.push([q.func, i.item, i.status, i.remarks || '', q.chk ? st(q.chk) : ''])));
     // 5. people
-    b += '<h2>5 · Attendance</h2>' + tbl(['Shift', 'Function', 'Name (PRN)', 'Duty', 'Status', 'Remarks', 'Entered by'], c.att.map(a => [a.shift || '-', a.func, `${a.name} (${a.prn})`, a.duty, a.status, a.remarks, a.by]), 'No attendance issues');
-    b += '<h2>6 · Overtime</h2>' + tbl(['Shift', 'Function', 'Name (PRN)', 'From–To', 'Flight // reason', 'Entered by · status'], c.ot.map(o => [o.shift || '-', o.func, `${o.name} (${o.prn})`, `${o.from}–${o.to}`, `${o.flight || ''}${o.flight ? ' // ' : ''}${o.reason}`, `${o.sup} · ${o.status}`]), 'No overtime recorded');
+    b += '<h2>6 · Attendance</h2>' + tbl(['Shift', 'Function', 'Name (PRN)', 'Duty', 'Status', 'Remarks', 'Entered by'], c.att.map(a => [a.shift || '-', a.func, `${a.name} (${a.prn})`, a.duty, a.status, a.remarks, a.by]), 'No attendance issues');
+    b += '<h2>7 · Overtime</h2>' + tbl(['Shift', 'Function', 'Name (PRN)', 'From–To', 'Flight // reason', 'Entered by · status'], c.ot.map(o => [o.shift || '-', o.func, `${o.name} (${o.prn})`, `${o.from}–${o.to}`, `${o.flight || ''}${o.flight ? ' // ' : ''}${o.reason}`, `${o.sup} · ${o.status}`]), 'No overtime recorded');
     const alloc = shown.filter(x => x.rows.length);
-    if (alloc.length) { b += '<h2>7 · Load Control staff allocation</h2>'; alloc.forEach(x => { b += `<h3>${e(x.name)} · ${e(x.code)}</h3>` + tbl(['Name', 'Code', 'Flights / duty'], x.rows.map(r => [r.name, r.code, r.assign])); }); }
+    if (alloc.length) { b += '<h2>8 · Load Control staff allocation</h2>'; alloc.forEach(x => { b += `<h3>${e(x.name)} · ${e(x.code)}</h3>` + tbl(['Name', 'Code', 'Flights / duty'], x.rows.map(r => [r.name, r.code, r.assign])); }); }
     text += '\nATTENDANCE\n' + (c.att.map(a => `${a.shift || '-'} ${a.func} ${a.name} (${a.prn}) - ${a.status}${a.remarks ? ' - ' + a.remarks : ''} [${a.by || '-'}]`).join('\n') || 'NIL');
     text += '\n\nOVERTIME\n' + (c.ot.map(o => `${o.shift || '-'} ${o.func} ${o.name} (${o.prn}) ${o.from}-${o.to} ${o.flight || ''} ${o.reason} [${o.sup}]`).join('\n') || 'NIL');
     b += `<div class="sig"><div>LC supervisor</div><div>FIC supervisor</div><div>TRC duty manager</div></div>` + foot('LC-FIC-' + dmy(c.date), c.generated);
     const sheets = [
       { name: 'Day at a glance', rows: [['Shift', 'LC supervisor', 'FIC supervisor', 'TRC duty manager', 'Events', 'Delays', 'LC handed over', 'FIC handed over'], ...c.shifts.map(x => [x.name + ' ' + x.code, x.lcSup, x.ficSup, x.dm.join(' / '), x.lc.events.length + x.fic.events.length, c.delays.filter(d => d.shift === x.sh).length, hov(x.lc) ? st(hov(x.lc)) : 'No', hov(x.fic) ? st(hov(x.fic)) : 'No'])] },
       { name: 'Delays', rows: [['Flight', 'Shift', 'LC code', 'LC time', 'LC reason', 'Given by (airline)', 'Confirmed by (SGS)', 'MVT sent', 'LC entered by', 'FIDS code', 'FIDS time', 'FIDS text', 'SGS chargeable', 'FIC entered by'], ...c.delays.map(d => { const l = d.lc || {}, f = d.fic || {}; return [d.flt, d.shift, l.code, l.time, l.reason, l.given, l.conf, d.lc ? (l.mvt ? 'Yes' : 'No') : '', d.lc ? st(l) : '', f.code, f.time, f.text, d.fic ? (f.chg ? 'Yes' : 'No') : '', d.fic ? st(f) : '']; })] },
+      { name: 'Repositions', rows: [['Shift', 'Time UTC', 'Flight', 'Registration', 'Old parking', 'New parking', 'Tow / taxi', 'Information received from', 'Remarks', 'Entered by', 'Edited by'], ...(c.repos || []).map(r => [r.shift, r.time, r.flt, r.reg, r.from, r.to, r.how, r.inf, r.note, st(r), r.edBy ? r.edBy + ' · ' + (r.edAt || '') : ''])] },
+      { name: 'Delay amendments', rows: [['Flight', 'Shift', 'Part', 'Version', 'Code', 'Time', 'Reason / FIDS text', 'Entered by', 'Change informed by', 'Comment'], ...c.delays.flatMap(d => [['lc', 'LC'], ['fic', 'FIC']].flatMap(([k, lb]) => { const x = d[k]; if (!x || !x.hist || !x.hist.length) return []; const all = [...x.hist, x]; return all.map((v, i) => [d.flt, d.shift, lb, i === all.length - 1 ? 'Current' : 'Earlier ' + (i + 1), v.code, v.time, k === 'lc' ? v.reason : v.text, st(v), v.amd ? (v.amd.fix ? 'Typing correction' : v.amd.inf) : '', v.amd ? v.amd.note : '']); }))] },
       { name: 'Shift logs', rows: evSh }, { name: 'Devices end of day', rows: eqSh },
       { name: 'Attendance', rows: [['Shift', 'Function', 'PRN', 'Name', 'Duty', 'Status', 'Remarks', 'Entered by'], ...c.att.map(a => [a.shift, a.func, a.prn, a.name, a.duty, a.status, a.remarks, a.by])] },
       { name: 'Overtime', rows: [['Shift', 'Function', 'Name', 'PRN', 'From', 'To', 'Minutes', 'Flight', 'Reason', 'Entered by', 'Status'], ...c.ot.map(o => [o.shift, o.func, o.name, o.prn, o.from, o.to, +o.mins, o.flight, o.reason, o.sup, o.status])] },
