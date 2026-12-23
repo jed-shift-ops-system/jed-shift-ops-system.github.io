@@ -159,9 +159,17 @@ async function signIn(typed, pw, who) {
   try { document.activeElement && document.activeElement.blur(); } catch (e) {} /* Enter in the password field: let the page rebuild */
   render();
 }
+/* first page clock: date + UTC time, ticks every second without redrawing the page */
+const clkTxt = () => { const n = new Date(), p = x => String(x).padStart(2, '0'); return { d: n.toLocaleDateString('en-GB', { weekday: 'long', day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' }).toUpperCase(), t: `${p(n.getUTCHours())}:${p(n.getUTCMinutes())}:${p(n.getUTCSeconds())}` }; };
+let clkT = null;
+function loginClock() {
+  if (!clkT) clkT = setInterval(() => { const a = document.getElementById('clkD'), b = document.getElementById('clkT'); if (!a || !b) { if (SESSION) { clearInterval(clkT); clkT = null; } return; } const c = clkTxt(); if (a.textContent !== c.d) a.textContent = c.d; b.textContent = c.t; }, 1000);
+  const c = clkTxt();
+  return `<div class="card" style="max-width:460px;margin:40px auto 0;text-align:center;padding:18px 16px"><div id="clkD" style="font-weight:600;letter-spacing:.04em;opacity:.8">${esc(c.d)}</div><div style="font:700 44px/1.15 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.04em;margin-top:6px" aria-live="off"><span id="clkT">${esc(c.t)}</span> <small style="font-size:18px;opacity:.7">UTC</small></div></div>`;
+}
 function vLogin() {
   if (!S.usersLoaded && !AUTH) return `<div class="card" style="max-width:460px;margin:40px auto"><p class="mut">Loading users…</p></div>`;
-  if (!S.users.admin && !AUTH) return `<div class="card" style="max-width:520px;margin:40px auto"><h2>First setup · create the admin password</h2>
+  if (!S.users.admin && !AUTH) return loginClock() + `<div class="card" style="max-width:520px;margin:16px auto 40px"><h2>First setup · create the admin password</h2>
     <p class="mut sm">The admin account is shared by ${esc(ADMINS.join(', '))}. It creates the supervisor accounts and is the only account that can open the change log. Choose a password of at least 8 characters.</p>
     <form id="admF" class="fg1"><div class="f"><label for="ap1">Admin password</label><input id="ap1" type="password" minlength="8" required autocomplete="new-password"></div><div class="f"><label for="ap2">Repeat password</label><input id="ap2" type="password" minlength="8" required autocomplete="new-password"></div><button class="p">Create admin account</button></form></div>`;
   const lt = window.sgsLoginTab === 'admin' ? 'admin' : 'sup';
@@ -173,7 +181,7 @@ function vLogin() {
     : `<form id="logF" class="fg1"><div class="f"><label for="lu">Username (your SGS email)</label><input id="lu" required autocomplete="username" placeholder="e.g. 15012345@saudiags.com" value="${esc(window.sgsLu || '')}" oninput="window.sgsLu=this.value"></div>
     <div class="f"><label for="lp">Password</label><input id="lp" type="password" required autocomplete="current-password"></div><button class="p">Sign in</button></form>
     <p class="mut sm">No account yet? Ask the admin. Passwords are given privately by the admin.</p><p class="sm"><button type="button" class="sm linkb" data-act="stForgot">Forgot your password?</button></p>`;
-  return `<div class="card" style="max-width:460px;margin:40px auto"><h2>Sign in</h2>${tabs}${form}</div>`;
+  return loginClock() + `<div class="card" style="max-width:460px;margin:16px auto 40px"><h2>Sign in</h2>${tabs}${form}</div>`;
 }
 const userKey = typed => { const t = String(typed || '').trim().toLowerCase(); if (t === 'admin') return 'admin'; const hit = Object.values(S.users).find(u => (u.email || '').toLowerCase() === t); if (hit) return hit.user; const m = t.match(/^(\d{8})(@|$)/); return m ? m[1] : t; };
 const randPw = () => { const a = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789'; const r = crypto.getRandomValues(new Uint32Array(10)); return Array.from(r, x => a[x % a.length]).join(''); };
@@ -730,11 +738,11 @@ function draw() {
   let html = '';
   if (S.mode === 'local') html += `<div class="banner">Not connected to the shared database in this view, so entries are saved on this device only. Open the page from claude.ai while signed in to share data with other supervisors.</div>`;
   if (S.mode === 'connecting') html += `<div class="banner">Connecting to the shared database…</div>`;
-  if (!SESSION) ['#nav', '#cFunc', '#cShift'].forEach(q => { const e = $(q); if (e) e.style.display = ''; });
+  if (!SESSION) ['#nav', '#cFunc', '#cShift', '#cDate'].forEach(q => { const e = $(q); if (e) e.style.display = 'none'; }); // first page: sign-in and the clock only
   if (!SESSION) { $('#main').innerHTML = html + (S.mode === 'connecting' ? '' : vLogin()); return; }
-  if (SESSION.mustPw) { ['#nav', '#cFunc', '#cShift'].forEach(q => { const e = $(q); if (e) e.style.display = 'none'; }); $('#main').innerHTML = html + vMyPw(); return; }
+  if (SESSION.mustPw) { ['#nav', '#cFunc', '#cShift', '#cDate'].forEach(q => { const e = $(q); if (e) e.style.display = 'none'; }); $('#main').innerHTML = html + vMyPw(); return; }
   if ((view === 'log' || view === 'kpi') && !isAdmin()) view = 'shift';
-  const stf = SESSION.role === 'staff'; ['#nav', '#cFunc', '#cShift'].forEach(q => { const e = $(q); if (e) e.style.display = stf ? 'none' : ''; }); if (stf) view = 'me'; else if (view === 'me') { const h = location.hash.slice(1); view = h && h !== 'me' && VIEWS[h] ? h : 'shift'; }
+  const stf = SESSION.role === 'staff'; ['#nav', '#cFunc', '#cShift', '#cDate'].forEach(q => { const e = $(q); if (e) e.style.display = stf ? 'none' : ''; }); if (stf) view = 'me'; else if (view === 'me') { const h = location.hash.slice(1); view = h && h !== 'me' && VIEWS[h] ? h : 'shift'; }
   if (!VIEWS[view]) view = 'shift';
   $('#main').innerHTML = html + VIEWS[view]();
   if (focusId) { const el = document.getElementById(focusId); if (el) el.focus(); focusId = null; }
