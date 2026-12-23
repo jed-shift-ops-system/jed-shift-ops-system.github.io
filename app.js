@@ -3066,6 +3066,26 @@ async function uldAct(a, b, t) {
   if (a === 'uldXlsx') { const L = uldList(); if (!L.length) { toast('No plans for this date yet'); return true; } const d = DOCS.uldReport(uldCtx(L)), X = await loadXLSX(), wb = X.utils.book_new(); d.sheets.forEach(s => X.utils.book_append_sheet(wb, niceSheet(X, s.rows), s.name.slice(0, 31))); save(d.file + '.xlsx', new Blob([X.write(wb, { bookType: 'xlsx', type: 'array' })], { type: 'application/octet-stream' })); return true; }
   return false;
 }
+/* ---------- password boxes: show/hide eye + Caps Lock warning (every password field, sign-in included) ---------- */
+AR['Show password'] = 'إظهار كلمة المرور'; AR['Hide password'] = 'إخفاء كلمة المرور'; AR['Caps Lock is on'] = 'زر الأحرف الكبيرة (Caps Lock) مفعّل';
+function pwDecorate(root) {
+  (root || document).querySelectorAll('input[type="password"]:not([data-pwx]), input[data-pwshown]:not([data-pwx])').forEach(inp => {
+    inp.dataset.pwx = '1';
+    const wrap = document.createElement('span'); wrap.className = 'pwwrap'; wrap.style.cssText = 'position:relative;display:block';
+    inp.parentNode.insertBefore(wrap, inp); wrap.appendChild(inp); inp.style.paddingInlineEnd = '44px';
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'pweye'; b.setAttribute('aria-label', 'Show password'); b.title = 'Show password'; b.textContent = '👁';
+    b.style.cssText = 'position:absolute;inset-inline-end:4px;top:50%;transform:translateY(-50%);min-height:36px;min-width:36px;border:0;background:none;font-size:18px;line-height:1;cursor:pointer;opacity:.7;padding:0';
+    b.addEventListener('click', ev => { ev.preventDefault(); const show = inp.type === 'password'; inp.type = show ? 'text' : 'password'; if (show) inp.dataset.pwshown = '1'; else delete inp.dataset.pwshown; b.textContent = show ? '🙈' : '👁'; const l = show ? 'Hide password' : 'Show password'; b.setAttribute('aria-label', l); b.title = l; inp.focus(); });
+    wrap.appendChild(b);
+    const w = document.createElement('div'); w.className = 'capsw sm'; w.setAttribute('role', 'status'); w.hidden = true; w.textContent = '⇪ Caps Lock is on';
+    w.style.cssText = 'color:#a15c00;font-weight:600;margin-top:4px';
+    wrap.after(w);
+    const chk = ev => { if (ev.getModifierState) w.hidden = !ev.getModifierState('CapsLock'); };
+    inp.addEventListener('keydown', chk); inp.addEventListener('keyup', chk); inp.addEventListener('blur', () => { w.hidden = true; });
+  });
+}
+new MutationObserver(() => pwDecorate()).observe(document.body, { childList: true, subtree: true });
+pwDecorate();
 /* ---------- routing & boot ---------- */
 const route = () => { let h = location.hash.slice(1); h = ALIAS[h] || h; view = VIEWS[h] ? h : 'shift'; render(); };
 window.addEventListener('hashchange', route);
