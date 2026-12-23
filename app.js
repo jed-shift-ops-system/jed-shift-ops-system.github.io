@@ -79,7 +79,7 @@ const Store = {
    uses the live data only; editing an imported record saves it to the live db. */
 const Hist = {
   idx: null, m: {}, p: {},
-  async index() { if (this.idx) return this.idx; if (AUTH) { if (!SESSION) return new Set(); const d = await Store.getOnce0('hist/index'); return this.idx = new Set((d && d.months) || []); } try { this.idx = new Set(await (await fetch('hist/index.json')).json()); } catch (e) { this.idx = new Set(); } return this.idx; },
+  async index() { if (this.idx) return this.idx; if (AUTH) { if (!SESSION) return new Set(); const d = await Store.getOnce0('hist/index'); return this.idx = new Set(Array.isArray(d) ? d : (d && d.months) || []); } try { this.idx = new Set(await (await fetch('hist/index.json')).json()); } catch (e) { this.idx = new Set(); } return this.idx; },
   async month(m) {
     if (!m || !/^\d{4}-\d{2}$/.test(m)) return {};
     if (AUTH && !SESSION) return {};
