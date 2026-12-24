@@ -3229,6 +3229,18 @@ document.addEventListener('click', ev => {
 });
 Object.assign(AR, { 'Carried over from earlier shifts today': 'منقولة من المناوبات السابقة اليوم', 'Last update:': 'آخر تحديث:', 'Read them at take over. Press Amend if the delay changes during your shift: it stays under the shift that logged it, and your name and time show as the last update.': 'اطّلع عليها عند الاستلام. اضغط تعديل إذا تغيّر التأخير أثناء مناوبتك: يبقى تحت المناوبة التي سجّلته، ويظهر اسمك ووقتك كآخر تحديث.' });
 Object.assign(AR, { 'Remove from this shift (added from another shift by mistake). Frees any flights given to them.': 'إزالة من هذه المناوبة (أُضيف من مناوبة أخرى بالخطأ). تُحرَّر أي رحلات أُعطيت له.' });
+/* flights row menu: open the role / status / ⚑ panel as a floating box so a narrow column or a scroll box can't cut it off */
+function placeRowm(d) {
+  const p = d.querySelector('.rowmp'), r = d.querySelector('summary').getBoundingClientRect(); if (!p) return;
+  p.style.left = '0px'; p.style.top = '0px';
+  const w = p.offsetWidth, h = p.offsetHeight, vw = innerWidth, vh = innerHeight;
+  const left = Math.max(8, Math.min(r.right - w, vw - w - 8)), top = r.bottom + 6 + h > vh - 8 ? Math.max(8, r.top - h - 6) : r.bottom + 6;
+  p.style.left = left + 'px'; p.style.top = top + 'px';
+}
+document.addEventListener('toggle', ev => { const d = ev.target; if (!d.classList || !d.classList.contains('rowm') || !d.open) return; document.querySelectorAll('.rowm[open]').forEach(x => { if (x !== d) x.open = false; }); placeRowm(d); }, true);
+document.addEventListener('click', ev => { if (ev.target.closest && ev.target.closest('.rowm')) return; document.querySelectorAll('.rowm[open]').forEach(d => { d.open = false; }); });
+addEventListener('scroll', () => document.querySelectorAll('.rowm[open]').forEach(placeRowm), true);
+addEventListener('resize', () => document.querySelectorAll('.rowm[open]').forEach(placeRowm));
 /* ---------- routing & boot ---------- */
 const route = () => { let h = location.hash.slice(1); h = ALIAS[h] || h; view = VIEWS[h] ? h : 'shift'; render(); };
 window.addEventListener('hashchange', route);
