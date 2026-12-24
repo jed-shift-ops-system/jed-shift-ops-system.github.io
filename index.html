@@ -172,6 +172,53 @@ tr.carried td{background:light-dark(#eef5f8,#16262d)}.tag.cshift{background:ligh
 .rowm[open] .rowmp{position:fixed;z-index:70;background:var(--card);border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 24px #0004;padding:8px;margin:0;flex-wrap:wrap;width:max-content;max-width:calc(100vw - 16px)}.rowm .rowmp select{width:auto!important;min-width:90px}select[data-act=assign]{width:auto;min-width:110px;max-width:200px;flex:1 1 auto}td:has(>.row>select[data-act=assign]){width:1%;white-space:nowrap}
 @media(max-width:760px){header{position:sticky;top:calc(-1 * var(--toph,120px));z-index:40;box-shadow:0 2px 10px #0003}#nav{position:static;box-shadow:none;padding:4px}#navMore .menu{top:100%;bottom:auto}body{padding-bottom:0}.jump{top:54px;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}.jump>*{flex:none}}
 .tag.brf{background:light-dark(#fff1c7,#4a3b0f);color:light-dark(#6b4d00,#f5d77a);font-weight:600;cursor:help}.brv .brk{background:light-dark(#fff1c7,#4a3b0f);color:light-dark(#6b4d00,#f5d77a);font-weight:600}.brv.sup .brk{background:light-dark(#dbe9f0,#1f3b47);color:light-dark(#0E4B64,#9fd3e6)}.brv.mgmt .brk{background:light-dark(#f0dcef,#3f2440);color:light-dark(#6a1f66,#e6b3e2)}.brboard{border-left:6px solid #e0a100}.brnote{margin:0 0 10px}
+/* review fixes 24DEC */
+.hoack{margin:10px 0;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--card)}
+.hoack h3{margin:0 0 6px;font-size:15px}.badt{color:var(--bad);font-weight:600}
+.hoi{display:flex;gap:10px;align-items:flex-start;padding:9px 10px;border-radius:8px;margin:5px 0;cursor:pointer;min-height:44px;line-height:1.35}
+.hoi.open{background:color-mix(in srgb,var(--bad) 9%,transparent);border-inline-start:4px solid var(--bad)}
+.hoi.ok{border-inline-start:4px solid var(--grn)}
+.hoi input{width:22px;height:22px;flex:none;margin:1px 0 0;accent-color:var(--grn)}
+.hoi .by{display:block;font-size:12px}
+/* phone usability 24DEC: 44px touch targets, 16px inputs (no iOS zoom), compact team and device rows */
+@media(max-width:760px){
+#main button,#main select,#main input:not([type=checkbox]):not([type=radio]),#main summary,dialog button,dialog select,dialog input:not([type=checkbox]):not([type=radio]),dialog textarea,header select,header summary,#ctxChip{min-height:44px}
+#main button.sm,dialog button.sm{min-height:40px;padding:8px 12px}
+#main input,#main select,#main textarea,dialog input,dialog select,dialog textarea{font-size:16px}
+#main input[type=checkbox],dialog input[type=checkbox]{width:22px;height:22px}
+details.trn>summary,details>summary.mut,#main details>summary{display:flex;align-items:center;padding-block:6px}
+#main .row{gap:8px}
+dialog{width:100vw;max-width:100vw;margin:auto 0 0;border-radius:16px 16px 0 0;max-height:92vh}
+dialog form,dialog .dlgb{padding-bottom:max(14px,env(safe-area-inset-bottom))}
+dialog .dlgact{position:sticky;bottom:0;background:var(--card);padding:10px 0 max(6px,env(safe-area-inset-bottom));margin-bottom:-14px;border-top:1px solid var(--line);z-index:2}
+dialog .dlgact button{flex:1 1 auto}
+}
+@media(max-width:600px){
+.step>h2:has(.r>:nth-child(3)){flex-wrap:wrap}
+.step>h2 .r:has(>:nth-child(3)){flex-basis:100%;display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:8px 0 0}
+.step>h2 .r:has(>:nth-child(3)) button{width:100%;white-space:normal;line-height:1.2}
+.stack.flt tr{grid-template-columns:auto 1fr;gap:4px 10px;align-items:center;padding-block:10px}
+.stack.flt td{padding-inline-start:0}.stack.flt td::before{display:none}
+.stack.flt td:nth-child(1){font-weight:700;font-variant-numeric:tabular-nums}
+.stack.flt td:nth-child(3),.stack.flt td:nth-child(4){grid-column:1/-1}
+.stack.flt td:nth-child(4){display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap}
+.stack.flt td:nth-child(4) select[data-act=assign]{flex:1 1 140px;max-width:none}
+.rowm>summary{min-width:76px;justify-content:center}
+.stack.team tr,.stack.eqt tr{gap:6px 10px;align-items:center;padding-block:10px}
+.stack.team td,.stack.eqt td{padding-inline-start:0}
+.stack.team td::before,.stack.eqt td::before{display:none}
+.stack.team tr{grid-template-columns:auto auto 1fr}
+.stack.team td:nth-child(1){grid-column:1/-1}
+.stack.team td:nth-child(3)::before{display:inline;content:attr(data-l) ": "}
+.stack.team td:nth-child(4){grid-column:3;grid-row:2}
+.stack.team td:nth-child(2),.stack.team td:nth-child(3){font-size:13px;color:var(--mut)}
+.stack.team td:nth-child(4) select{width:100%}
+.stack.eqt tr{grid-template-columns:1fr 1fr auto}
+.stack.eqt td:nth-child(1){grid-column:1/3;font-weight:600}
+.stack.eqt td:nth-child(5){grid-column:3;grid-row:1}
+.stack.eqt td:nth-child(4){grid-column:1/-1}
+.stack.eqt td input,.stack.eqt td select{width:100%}
+}
 </style>
 <script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
 </head>
@@ -196,7 +243,7 @@ tr.carried td{background:light-dark(#eef5f8,#16262d)}.tag.cshift{background:ligh
 <dialog id="dlg"></dialog>
 <div class="toast" id="toast" role="status"></div>
 <script src="config.js?v=c"></script><script src="supa.js?v=9b99d70a"></script><script src="brand.js?v=4ed384ef"></script>
-<script src="docs.js?v=1c920b02"></script>
-<script src="app.js?v=95216e2f"></script>
+<script src="docs.js?v=de9dd6af"></script>
+<script src="app.js?v=1605817f"></script>
 </body>
 </html>

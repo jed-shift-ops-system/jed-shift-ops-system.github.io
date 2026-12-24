@@ -35,9 +35,10 @@
 @page{size:A4;margin:12mm}`;
 
   const head = (logo, title, sub) => `<div class="hd"><img src="${logo}" alt="SGS Saudi Ground Services Company"><div class="t"><h1>${e(title)}</h1><p>${e(sub)}</p></div></div>`;
-  const foot = (ref, gen) => `<div class="ft"><span>${e(ref)}</span><span>Generated ${e(gen)} · LC &amp; FIC Shift System · JED</span></div>`;
+  const foot = (ref, gen) => `<div class="tz" style="font-size:10.5px;color:#607d8b;margin:8px 0 0">Times: flight STD / ETD / STA and event times in UTC (Z). "Entered" times (✎ name · time) are Saudi local time (LT, UTC+3).</div><div class="ft"><span>${e(ref)}</span><span>Generated ${e(gen)} LT · LC &amp; FIC Shift System · JED</span></div>`;
+  const TZH = { STD: 'STD (UTC)', ETD: 'ETD (UTC)', STA: 'STA (UTC)', At: 'At (LT)', When: 'When (LT)', Entered: 'Entered (LT)' };
   const tbl = (cols, rows, empty) => rows.length
-    ? `<table><thead><tr>${cols.map(c => `<th>${e(c)}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(c => `<td>${c && c.__html ? c.__html : nl(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>`
+    ? `<table><thead><tr>${cols.map(c => `<th>${e(TZH[c] || c)}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(c => `<td>${c && c.__html ? c.__html : nl(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>`
     : `<div class="box muted">${e(empty || 'Nil')}</div>`;
   const H = s => ({ __html: s });
   const txtTable = (cols, rows) => [cols.join(' | '), ...rows.map(r => r.map(c => (c && c.__text) || (c && c.__html ? '' : c) || '-').join(' | '))].join('\n');
