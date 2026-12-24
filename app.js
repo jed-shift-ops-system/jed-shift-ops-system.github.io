@@ -3264,7 +3264,10 @@ const brList = v => String(v || '').toUpperCase().split(/[,;/]+/).map(x => x.tri
 const brLocs = v => String(v || '').split(/[,;]+/).map(x => x.trim()).filter(Boolean);
 const brFlt = x => `${x.al}${x.no}`.toUpperCase();
 const brActive = (b, date = S.date, sh = S.shift) => !b.ended && b.from <= date && date <= b.to && (b.shifts || SH_ORDER).includes(sh);
-const brFor = (sh = S.shift, date = S.date) => (S.briefs || []).filter(b => brActive(b, date, sh));
+const BR_RANK = { mgmt: 0, sup: 1, flight: 2 };
+const brFor = (sh = S.shift, date = S.date) => (S.briefs || []).filter(b => brActive(b, date, sh)).sort((a, b) => (BR_RANK[a.kind] ?? 3) - (BR_RANK[b.kind] ?? 3));
+const brLocked = b => b && b.kind === 'mgmt' && !isAdmin();
+const brBy = b => b.kind === 'mgmt' && !isAdmin() ? 'Admin' : (b.by || '-');
 const brToStaff = b => b.aud !== 'sup';
 const brToSup = b => b.aud !== 'staff';
 const brHitsFlight = (b, x) => !!(x && !x.task && !x.grp && ((b.flt || []).includes(brFlt(x)) || (b.al || []).includes(String(x.al || '').toUpperCase())));
@@ -3289,6 +3292,7 @@ function brForStaff(id, sh = S.shift) {
 const brTxt = b => { const t = [...(b.flt || []), ...(b.al || []).map(a => a + ' flights')].join(', '); return (t ? t + ': ' : '') + b.msg; };
 function briefDlg(id, pre = {}) {
   const b = id ? S.briefs.find(x => x._id === id) : null, v0 = b || pre, adm = isAdmin();
+  if (brLocked(b)) { toast('Management briefings can only be changed by the admin'); return; }
   const flts = [...new Set(shiftFlights(S.shift).filter(x => !x.task && !x.grp).map(brFlt))], als = [...new Set(shiftFlights(S.shift).filter(x => x.al).map(x => x.al))];
   const kinds = [['flight', 'Flight briefing'], ['sup', 'Supervisor briefing'], ...(adm || (b && b.kind === 'mgmt') ? [['mgmt', 'Management briefing']] : [])];
   const dur0 = b ? (b.to >= '2099' ? 'open' : 'date') : 'shift';
@@ -3318,7 +3322,7 @@ function briefDlg(id, pre = {}) {
   }, { pre: '<p class="mut sm" style="margin:0">Staff assigned to the flight or airline see it under that flight in their allocation. Staff at the location(s) see it as "In your area". With no flight, airline or location it goes to the whole shift. Supervisor briefings show on My shift.</p>', ok: b ? 'Save' : 'Add briefing', del: b && !b.ended ? async () => { const { _id, ...old } = b; await Store.set('brief/' + b._id, { ...old, ended: { by: me(), at: nowStamp() } }); toast('Briefing ended'); } : null, delLbl: 'End briefing now' });
 }
 const brTag = x => { if (x.task || x.grp) return ''; const bs = brFor().filter(b => brHitsFlight(b, x)); return bs.length ? `<span class="tag brf" title="${esc(bs.map(b => BR_KIND[b.kind] + ': ' + b.msg).join('\n'))}">📣 ${bs.length > 1 ? bs.length + ' briefings' : 'Briefing'}</span>` : ''; };
-const brItem = (b, edit = true) => `<div class="ev brv ${b.kind}"><div><span class="tag brk">${esc(BR_KIND[b.kind] || 'Briefing')}</span> <span class="tag">${esc(BR_AUD[b.aud] || '')}</span> <b>${esc(brLbl(b))}</b><div style="margin-top:3px">${esc(b.msg).replace(/\n/g, '<br>')}</div><div class="by">✎ ${stamp(b)}${b.edBy ? ` · edited by ${esc(b.edBy)}${b.edAt ? ' · ' + esc(b.edAt) : ''}` : ''} · ${esc(brDur(b))}${(b.shifts || []).length < 3 ? ' · shift ' + esc((b.shifts || []).join('/')) : ''}</div></div>${edit ? `<button class="sm ghost" data-act="brEd" data-id="${esc(b._id)}" aria-label="Edit briefing" title="Edit, extend or end">✎</button>` : ''}</div>`;
+const brItem = (b, edit = true) => `<div class="ev brv ${b.kind}"><div><span class="tag brk">${b.kind === 'mgmt' ? '🔒 ' : ''}${esc(BR_KIND[b.kind] || 'Briefing')}</span> <span class="tag">${esc(BR_AUD[b.aud] || '')}</span> <b>${esc(brLbl(b))}</b><div style="margin-top:3px">${esc(b.msg).replace(/\n/g, '<br>')}</div><div class="by">✎ ${esc(brBy(b))}${b.at ? ' · ' + esc(b.at) : ''}${b.edBy ? ` · edited by ${esc(b.kind === 'mgmt' && !isAdmin() ? 'Admin' : b.edBy)}${b.edAt ? ' · ' + esc(b.edAt) : ''}` : ''} · ${esc(brDur(b))}${(b.shifts || []).length < 3 ? ' · shift ' + esc((b.shifts || []).join('/')) : ''}</div></div>${edit && !brLocked(b) ? `<button class="sm ghost" data-act="brEd" data-id="${esc(b._id)}" aria-label="Edit briefing" title="Edit, extend or end">✎</button>` : ''}</div>`;
 function briefBoard() {
   const now = brFor(), later = (S.briefs || []).filter(b => !b.ended && b.from > S.date).sort((a, b) => a.from.localeCompare(b.from));
   return `<div class="card brboard"><h2>📣 Briefings <small>${SHN[S.shift]} ${S.shift} · ${esc(dLabel(S.date))}</small><span class="r"><button class="sm p" data-act="brAdd">Add briefing</button></span></h2>
