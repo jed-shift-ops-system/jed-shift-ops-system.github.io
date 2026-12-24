@@ -3197,6 +3197,8 @@ function uiNav() {
   mm.innerHTML = more.map(a => `<a href="${esc(a.getAttribute('href'))}" aria-current="${esc(a.getAttribute('aria-current') || 'false')}">${esc(a.textContent)}</a>`).join('');
   $('#navMore').classList.toggle('cur', more.some(a => a.getAttribute('aria-current') === 'page'));
 }
+const setTopH = () => { const t = $('header .top'); if (t) document.documentElement.style.setProperty('--toph', t.offsetHeight + 'px'); };
+addEventListener('resize', () => setTopH());
 function uiHeader() {
   const top = $('header .top'), inp = $('#cDate'); if (!top || !inp) return;
   if (!$('#cDateL')) {
@@ -3204,12 +3206,13 @@ function uiHeader() {
     w.innerHTML = '<span id="cDateL" aria-hidden="true"></span>'; w.appendChild(inp);
     w.addEventListener('click', ev => { ev.preventDefault(); try { inp.showPicker(); } catch (e) { inp.focus(); } });
     const chip = document.createElement('button'); chip.type = 'button'; chip.id = 'ctxChip'; chip.setAttribute('aria-expanded', 'false');
-    chip.addEventListener('click', () => { const h = $('header'), o = !h.classList.contains('ctxopen'); h.classList.toggle('ctxopen', o); chip.setAttribute('aria-expanded', String(o)); });
+    chip.addEventListener('click', () => { const h = $('header'), o = !h.classList.contains('ctxopen'); h.classList.toggle('ctxopen', o); chip.setAttribute('aria-expanded', String(o)); setTopH(); });
     top.querySelector('.nm').after(chip);
   }
   $('#cDateL').textContent = shortDate(S.date);
   $('#cDateW').style.display = inp.style.display;
   const chip = $('#ctxChip'); chip.hidden = !SESSION || SESSION.mustPw || SESSION.role === 'staff';
+  setTopH();
   chip.textContent = `${S.func} · ${SHN[S.shift]} ${S.shift} · ${shortDate(S.date)} ▾`;
 }
 function uiNotices() {
