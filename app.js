@@ -3237,8 +3237,11 @@ function placeRowm(d) {
   const left = Math.max(8, Math.min(r.right - w, vw - w - 8)), top = r.bottom + 6 + h > vh - 8 ? Math.max(8, r.top - h - 6) : r.bottom + 6;
   p.style.left = left + 'px'; p.style.top = top + 'px';
 }
-document.addEventListener('toggle', ev => { const d = ev.target; if (!d.classList || !d.classList.contains('rowm') || !d.open) return; document.querySelectorAll('.rowm[open]').forEach(x => { if (x !== d) x.open = false; }); placeRowm(d); }, true);
-document.addEventListener('click', ev => { if (ev.target.closest && ev.target.closest('.rowm')) return; document.querySelectorAll('.rowm[open]').forEach(d => { d.open = false; }); });
+let rowmKey = '';
+const rowmK = d => { const x = d.querySelector('[data-k]'); return x ? x.dataset.k : ''; };
+{ const _dR = draw; draw = function () { _dR(); if (rowmKey) { const sel = [...document.querySelectorAll('.rowm')].find(d => rowmK(d) === rowmKey); if (sel && !sel.open) sel.open = true; } }; }
+document.addEventListener('toggle', ev => { const d = ev.target; if (!d.classList || !d.classList.contains('rowm')) return; if (!d.open) { if (d.isConnected && rowmK(d) === rowmKey) rowmKey = ''; return; } rowmKey = rowmK(d); document.querySelectorAll('.rowm[open]').forEach(x => { if (x !== d) x.open = false; }); placeRowm(d); }, true);
+document.addEventListener('click', ev => { if (ev.target.closest && ev.target.closest('.rowm')) return; rowmKey = ''; document.querySelectorAll('.rowm[open]').forEach(d => { d.open = false; }); });
 addEventListener('scroll', () => document.querySelectorAll('.rowm[open]').forEach(placeRowm), true);
 addEventListener('resize', () => document.querySelectorAll('.rowm[open]').forEach(placeRowm));
 /* ---------- routing & boot ---------- */
