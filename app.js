@@ -3350,7 +3350,7 @@ function brShiftNote() {
 Object.assign(AR, { 'Briefings': 'الإحاطات', 'Add briefing': 'إضافة إحاطة', 'Edit briefing': 'تعديل الإحاطة', 'Flight briefing': 'إحاطة رحلة', 'Supervisor briefing': 'إحاطة المشرف', 'Management briefing': 'إحاطة الإدارة', 'Who sees it': 'من يراها', 'Staff': 'الموظفون', 'Supervisors': 'المشرفون', 'Staff and supervisors': 'الموظفون والمشرفون', 'Briefing message': 'نص الإحاطة', 'Show for': 'مدة العرض', 'This shift only': 'هذه المناوبة فقط', 'Today, all shifts': 'اليوم، كل المناوبات', 'Until removed': 'حتى الإزالة', 'End briefing now': 'إنهاء الإحاطة الآن', 'Briefing added': 'تمت إضافة الإحاطة', 'Briefing updated': 'تم تحديث الإحاطة', 'Briefing ended': 'تم إنهاء الإحاطة', 'Briefing': 'إحاطة', 'In your area': 'في منطقتك' });
 /* ---------- review fixes 24DEC: Claude link read-only, night C delays into next morning A, hand-over items confirmed one by one ---------- */
 /* 1. On the Claude link (no Supabase sign-in, not a local test) only the admin can save; supervisors use the live site */
-const RO_ON = false; /* switch on once every supervisor uses the live site */
+const RO_ON = true; /* switch on once every supervisor uses the live site */
 const RO_LINK = () => RO_ON && !AUTH && !/^(localhost|127\.|\[::1\])/.test(location.hostname) && SESSION && !isAdmin();
 const RO_FREE = new Set(['presence', 'changelog', 'users', 'pwreq']);
 const roMsg = 'This link is now read-only. Please use the live site: https://sgs-jed-shift.netlify.app';
