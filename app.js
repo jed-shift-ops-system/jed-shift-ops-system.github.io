@@ -3413,6 +3413,77 @@ Object.assign(AR, {
   'minutes after STD (negative = before STD)': 'دقائق بعد STD (سالب = قبل STD)', 'takeover (T/O) before the window, handover (H/O) after it': 'الاستلام (T/O) قبل النافذة والتسليم (H/O) بعدها', 'ticked = required on every flight; others can still be filed': 'المؤشَّر = مطلوب في كل رحلة، ويمكن رفع غيره',
   'STD (UTC)': 'STD (UTC)', 'ETD (UTC)': 'ETD (UTC)', 'ULD final sheet': 'ورقة ULD النهائية'
 });
+
+/* 25DEC: staff allocation shows who to contact this shift. LC supervisor: own mobile. FIC: supervisor name + FIC office landline. Duty manager: name(s) + the duty mobile. Office numbers in settings/contacts (admin edits in Setup). */
+S.ctc = {};
+{ const _sC = subscribe; subscribe = function () { _sC.apply(this, arguments); Store.watchDoc('settings/contacts', d => { S.ctc = d || {}; render(); }); }; }
+const idByName = n => { const s = [...staffOf('LC'), ...staffOf('FIC')].find(x => x.name === n); return s ? s.id : ''; };
+{ const _cC = ctxData; ctxData = function () {
+  const c = _cC.apply(this, arguments);
+  if (c && c.alloc) { const sh = c.alloc.shift, out = [], K = S.ctc || {};
+    const lc = [supOf(sh, 'LC'), sup2Of(sh, 'LC')].filter(Boolean);
+    lc.forEach((n, i) => out.push({ role: i ? 'LC 2nd supervisor' : 'LC supervisor', name: n, mob: mobileOf(idByName(n)) }));
+    const fic = [supOf(sh, 'FIC'), sup2Of(sh, 'FIC')].filter(Boolean);
+    if (fic.length || K.fic) out.push({ role: 'FIC supervisor', name: fic.join(' + ') || '-', mob: K.fic || '', lbl: 'FIC office' });
+    const dm = dmOn(sh).map(d => d.st.name);
+    if (dm.length || K.dm) out.push({ role: 'Duty manager', name: dm.join(' / ') || '-', mob: K.dm || '', lbl: 'duty mobile' });
+    c.alloc.contacts = out; }
+  return c; }; }
+function ctcCard() {
+  const K = S.ctc || {};
+  return `<div class="card ctccard"><h2>Contact numbers on the staff allocation <span class="r"><button class="sm p" data-act="ctcEdit">Edit</button></span></h2><p class="sm" style="margin:0">FIC office landline: <b>${esc(K.fic || 'not set')}</b> · Duty manager duty mobile: <b>${esc(K.dm || 'not set')}</b></p><p class="mut sm" style="margin:6px 0 0">The LC supervisor's own mobile comes from the staff list. These numbers show under "Your contacts this shift" on every allocation, WhatsApp text and personal email.</p></div>`;
+}
+{ const _dC = draw; draw = function () { _dC.apply(this, arguments); const m = $('#main'); if (m && /^#setup/.test(location.hash) && isAdmin() && !m.querySelector('.ctccard')) m.insertAdjacentHTML('afterbegin', ctcCard()); }; }
+document.addEventListener('click', ev => { const b = ev.target.closest('[data-act=ctcEdit]'); if (!b) return; const K = S.ctc || {};
+  fDlg('Contact numbers on the staff allocation', [{ k: 'fic', label: 'FIC office landline', val: K.fic || '', ph: 'e.g. 012 685 0000 ext 123' }, { k: 'dm', label: 'Duty manager duty mobile', val: K.dm || '', ph: 'e.g. +9665xxxxxxxx' }],
+    async v => { await Store.set('settings/contacts', { fic: v.fic.trim(), dm: v.dm.trim(), by: me() || 'Admin', at: nowStamp() }); toast('Saved'); }, { ok: 'Save' }); });
+/* ---------- 25DEC: support staff on an LC or FIC shift (from TRC, SV FIC, SV LC, OAL LC or other): PRN with name lookup or typed by hand, department, title, from-to (Saudi time), position ---------- */
+const SUP_KIND = ['Support', 'New OJT'], SUP_DEPT = ['TRC', 'SV FIC', 'SV LC', 'OAL LC', 'OAL FIC', 'Other'];
+const supTag = s => (s.kind || 'Support') === 'New OJT' ? 'New OJT' : 'Support · ' + (s.dept || '-');
+const supId = s => s.prn || ('S-' + s.name.toUpperCase().replace(/[^A-Z0-9]+/g, '-').slice(0, 30));
+const supStaffOf = (sh = S.shift, f = S.func) => (allocOf(sh, f).support || []);
+const prnName = prn => { const d = S.dir[prn]; if (d && d.name) return d.name; const s = [...staffOf('LC'), ...staffOf('FIC'), ...staffOf('DM')].find(x => x.id === prn && !x.supp); return s ? s.name : ''; };
+const prnList = () => { const m = new Map(); Object.values(S.dir || {}).forEach(d => d.id && d.name && m.set(d.id, d.name)); ['LC', 'FIC', 'DM'].forEach(f => staffOf(f).forEach(x => !x.supp && /^\d+$/.test(x.id) && !m.has(x.id) && m.set(x.id, x.name))); return [...m]; };
+const supLine = s => `${s.name}${s.prn ? ' (' + s.prn + ')' : ''} · ${supTag(s)}${s.title ? ' ' + s.title : ''} · ${s.from}–${s.to} LT${s.pos ? ' · ' + s.pos : ''}`;
+function supBlock() {
+  const L = supStaffOf();
+  return `<div class="supst"><h3>Added staff this shift <small class="mut">${L.length}</small><button class="sm p" data-act="supAdd" style="margin-inline-start:auto">+ Add staff</button></h3>${L.length ? L.map((s, i) => `<div class="ev"><div><b>${esc(s.name)}</b>${s.prn ? ` <span class="mut sm">${esc(s.prn)}</span>` : ''} <span class="tag">${esc(supTag(s))}</span>${s.title ? ` <span class="sm">${esc(s.title)}</span>` : ''}<div class="sm">${esc(s.from)}–${esc(s.to)} LT${s.pos ? ' · ' + esc(s.pos) : ''}${s.note ? ' · ' + esc(s.note) : ''}</div><div class="by">✎ ${stamp(s)}</div></div><button class="sm ghost" data-act="supEd" data-i="${i}" aria-label="Edit">✎</button><button class="sm ghost" data-act="supRm" data-i="${i}" aria-label="Remove">×</button></div>`).join('') : '<p class="mut sm" style="margin:0">Support from TRC, SV FIC, SV LC or another team, or a new OJT not in the records yet? Add them here with their times. They join the team list so you can give them work.</p>'}</div>`;
+}
+/* support people join this function's staff list (so they can be given flights / positions) and the shift's extra team */
+function supInject() { let add = 0; for (const f of ['LC', 'FIC']) { const R = S.roster[f]; if (!R) continue; for (const sh of SH_ORDER) for (const x of (allocOf(sh, f).support || [])) { const id = supId(x); if (!R.some(r => r.id === id)) { R.push({ id, name: x.name, group: 'SUPPORT', codes: [], supp: x.dept }); add++; } } } if (add) buildShort(); }
+{ const _dS = draw; draw = function () { try { supInject(); } catch (e) {} _dS.apply(this, arguments); if (view !== 'shift' || !['LC', 'FIC'].includes(S.func)) return; const st = $('#st-team'); if (st && !st.querySelector('.supst')) st.insertAdjacentHTML('beforeend', supBlock()); supNotes(); }; }
+function supNotes() { const L = supStaffOf(); if (!L.length) return;
+  [...document.querySelectorAll('#main table.team tbody tr')].forEach(tr => { const td = tr.querySelector('td'); if (!td || td.querySelector('.supn')) return; const x = L.find(s => td.textContent.includes(s.name)); if (x) td.insertAdjacentHTML('beforeend', `<div class="supn sm mut">${esc(supTag(x))} · ${esc(x.from)}–${esc(x.to)} LT</div>`); });
+  [...document.querySelectorAll('#main .staff .st .n')].forEach(n => { if (n.parentNode.querySelector('.supn')) return; const x = L.find(s => (n.title || n.textContent) === s.name); if (x) n.insertAdjacentHTML('afterend', `<span class="supn tag">${esc((x.kind || 'Support') === 'New OJT' ? 'OJT' : 'SUP')}</span>`); }); }
+function supDlg(i) {
+  const L = supStaffOf(), s0 = i != null ? L[i] : {}, ends = { A: ['07:00', '16:00'], B: ['15:00', '00:00'], C: ['23:00', '08:00'] }[S.shift] || ['', ''];
+  fDlg(i != null ? 'Edit added staff' : `Add staff · ${S.func}`, [
+    { k: 'kind', label: 'Type', type: 'select', val: s0.kind || 'Support', opts: SUP_KIND },
+    { k: 'prn', label: 'PRN (start typing, pick from the list)', val: s0.prn, list: prnList(), ph: 'e.g. 15012345 · leave empty if unknown' },
+    { k: 'name', label: 'Name (filled from the PRN, or type it)', req: 1, val: s0.name, ph: 'Full name' },
+    { k: 'dept', label: 'Support from (team)', type: 'select', val: s0.dept || 'TRC', opts: SUP_DEPT },
+    { k: 'title', label: 'Title / role', val: s0.title, list: ['Agent', 'Senior agent', 'Supervisor', 'Duty manager', 'Load controller', 'Trainee'], ph: 'e.g. Agent, Supervisor' },
+    { k: 'from', label: 'From (Saudi time)', req: 1, type: 'time', val: s0.from || ends[0] }, { k: 'to', label: 'Until (Saudi time)', req: 1, type: 'time', val: s0.to || ends[1] },
+    { k: 'pos', label: 'Position / task', val: s0.pos, list: FUNCS[S.func].duties, ph: 'e.g. SITA, RADIO' },
+    { k: 'note', label: 'Note (optional)', val: s0.note, ph: 'e.g. covering a no-show' }, byField(s0.by)], async v => {
+    v.prn = v.prn.replace(/\s.*$/, '').trim(); if (v.prn && !/^\d{5,9}$/.test(v.prn)) throw new Error('PRN should be digits only');
+    setMe(v.by); const al = structuredClone(allocOf(S.shift, S.func)), list = [...(al.support || [])];
+    const nid = supId(v); if (list.some((x, j) => j !== i && supId(x) === nid)) throw new Error('This person is already added on this shift');
+    if (onDuty(S.func, S.date, S.shift).some(d => d.st.id === nid)) throw new Error('This person is already on this shift by the roster');
+    const rec = { ...v, at: nowStamp() }; if (i != null) { rec.at = s0.at; rec.edBy = v.by; rec.edAt = nowStamp(); list[i] = rec; } else list.push(rec);
+    const ex = new Set(al.extra || []); if (i != null && supId(s0) !== nid) ex.delete(supId(s0)); ex.add(nid); al.extra = [...ex];
+    al.support = list; supInject(); await saveAlloc(al); toast(i != null ? 'Updated' : v.name + ' added to shift ' + S.shift);
+  }, { ok: i != null ? 'Save' : 'Add' });
+  const p = $('#x-prn'), n = $('#x-name'); let auto = !s0.name;
+  if (p && n) { p.addEventListener('input', () => { const id = p.value.replace(/\s.*$/, '').trim(), nm = prnName(id); if (nm && (auto || !n.value)) { n.value = nm; auto = true; } }); n.addEventListener('input', () => { auto = false; }); }
+}
+document.addEventListener('click', async ev => { const b = ev.target.closest('[data-act^=sup]'); if (!b || !['supAdd', 'supEd', 'supRm'].includes(b.dataset.act)) return;
+  if (b.dataset.act === 'supAdd') return supDlg(null);
+  if (b.dataset.act === 'supEd') return supDlg(+b.dataset.i);
+  const al = structuredClone(allocOf(S.shift, S.func)), s = (al.support || [])[+b.dataset.i]; if (!s) return; al.support = al.support.filter((_, j) => j !== +b.dataset.i); al.extra = (al.extra || []).filter(x => x !== supId(s)); await saveAlloc(al); toast(s.name + ' removed'); });
+/* in the daily report: support staff under each FIC shift */
+{ const _cS = ctxData; ctxData = function () { const c = _cS.apply(this, arguments); if (c && c.shifts) c.shifts.forEach(x => { x.support = (allocOf(x.sh, 'FIC').support || []).map(supLine); x.supportLC = (allocOf(x.sh, 'LC').support || []).map(supLine); }); return c; }; }
+Object.assign(AR, { 'Added staff this shift': 'موظفون مضافون في هذه المناوبة', '+ Add staff': '+ إضافة موظف', 'Add staff · {i}': 'إضافة موظف · {i}', 'Edit added staff': 'تعديل الموظف المضاف', 'Type': 'النوع', 'Support': 'دعم', 'New OJT': 'متدرب جديد (OJT)', 'Support from (team)': 'الدعم من (القسم)', 'Support from TRC, SV FIC, SV LC or another team, or a new OJT not in the records yet? Add them here with their times. They join the team list so you can give them work.': 'دعم من TRC أو SV FIC أو SV LC أو قسم آخر، أو متدرب جديد غير مسجل بعد؟ أضفه هنا مع الأوقات، وسيظهر في قائمة الفريق لتوزيع العمل عليه.', 'Add support staff · {i}': 'إضافة موظف دعم · {i}', 'This person is already added on this shift': 'هذا الشخص مضاف مسبقاً في هذه المناوبة', 'This person is already on this shift by the roster': 'هذا الشخص موجود في الجدول لهذه المناوبة', 'Edit support staff': 'تعديل موظف الدعم', 'Support from': 'الدعم من', 'Title / role': 'المسمى / الدور', 'From (Saudi time)': 'من (توقيت السعودية)', 'Until (Saudi time)': 'إلى (توقيت السعودية)', 'Position / task': 'الموقع / المهمة', 'PRN (start typing, pick from the list)': 'الرقم الوظيفي (ابدأ الكتابة واختر من القائمة)', 'Name (filled from the PRN, or type it)': 'الاسم (يُعبأ من الرقم الوظيفي أو اكتبه)', 'Help from TRC, SV FIC, SV LC or another team, or a new colleague not in the records yet? Add them here with their times. They then join the team list below so you can give them work.': 'هل جاءكم دعم من TRC أو SV FIC أو SV LC أو OAL LC؟ أضفهم هنا مع أوقاتهم.' });
 /* ---------- routing & boot ---------- */
 const route = () => { let h = location.hash.slice(1); h = ALIAS[h] || h; view = VIEWS[h] ? h : 'shift'; render(); };
 window.addEventListener('hashchange', route);
