@@ -151,6 +151,7 @@
     // 3. per-shift log
     const evSh = [['Shift', 'Function', 'Type', 'Entry', 'Entered by', 'Time']], alSh = [['Shift', 'Name', 'Code', 'Assignment']];
     b += '<h2>4 · Shift logs</h2>';
+    if ((c.standing || []).length) b += `<div class="box"><b>📌 Standing items (still open)</b>${c.standing.map(l => `<div>${e(l)}</div>`).join('')}</div>`;
     if (!shown.length) b += '<div class="box muted">Nothing entered yet</div>';
     for (const x of shown) {
       const posTxt = ['SITA', 'RADIO', 'FLYNAS', 'O.C.C'].filter(p => (x.pos[p] || []).length).map(p => `${p}: ${x.pos[p].join(' / ')}`).join(' · ');

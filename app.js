@@ -3010,14 +3010,15 @@ const standList = () => [...new Set([...((S.stands && S.stands.list) || []), ...
 const repoFlights = () => [...new Set([...((S.dfs && S.dfs.flights) || []), ...((S.dfs && S.dfs.arr) || []).map(x => ({ ...x, arr: 1 })), ...((S.dfsN && S.dfsN.flights) || [])].map(x => fName(x).replace(/ ARR$/, '')))].sort();
 function repoBody(sh) {
   const rs = reposFor(sh);
-  return `${rs.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Time</th><th>Flight / aircraft</th><th>Old parking</th><th>New parking</th><th>Info received from</th><th></th></tr></thead><tbody>${rs.map(r => `<tr><td>${esc(r.time || '-')}</td><td><b>${esc(r.flt || '-')}</b>${r.reg ? ` <span class="mut sm">${esc(r.reg)}</span>` : ''} <span class="tag">${esc(r.how || '')}</span></td><td>${esc(r.from)}</td><td><b>${esc(r.to)}</b></td><td>${esc(r.inf || '-')}${r.note ? `<div class="sm">${esc(r.note)}</div>` : ''}<div class="by">✎ ${stamp(r)}${r.edBy ? ` · edited by ${esc(r.edBy)}${r.edAt ? ' · ' + esc(r.edAt) : ''}` : ''}</div></td><td><button class="sm ghost" data-act="repo" data-id="${esc(r._id)}">Edit</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="mut">No repositions this shift.</p>'}
+  return `${rs.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Time</th><th>Flight / aircraft</th><th>Old parking</th><th>New parking</th><th>Info received from</th><th></th></tr></thead><tbody>${rs.map(r => `<tr><td>${esc(r.time || '-')}</td><td><b>${r.flt ? esc(r.flt) : '<span class="tag">A/C only</span>'}</b>${r.reg ? ` <span class="mut sm">${esc(r.reg)}</span>` : ''} <span class="tag">${esc(r.how || '')}</span></td><td>${esc(r.from)}</td><td><b>${esc(r.to)}</b></td><td>${esc(r.inf || '-')}${r.note ? `<div class="sm">${esc(r.note)}</div>` : ''}<div class="by">✎ ${stamp(r)}${r.edBy ? ` · edited by ${esc(r.edBy)}${r.edAt ? ' · ' + esc(r.edAt) : ''}` : ''}</div></td><td><button class="sm ghost" data-act="repo" data-id="${esc(r._id)}">Edit</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="mut">No repositions this shift.</p>'}
     <p class="mut sm" style="margin:6px 0 0">Pick the flight (or type the registration), the old and new parking, and who gave you the information. Parking stands you type are added to the list.</p>`;
 }
 function repoDlg(id) {
   const r = id ? (S.repos || []).find(x => x._id === id) : null, st = standList();
   const fields = [
+    { k: 'kind', label: 'What is moved', type: 'select', val: (r && r.acOnly) || (r && !r.flt && r.reg) ? 'ac' : 'fl', opts: [['fl', 'A flight (with flight number)'], ['ac', 'Aircraft only (registration, no flight)']] },
     { k: 'flt', label: 'Flight', val: r && r.flt, list: repoFlights(), ph: 'e.g. QR1189' },
-    { k: 'reg', label: 'Aircraft registration (optional)', val: r && r.reg, ph: 'e.g. A7-BAB' },
+    { k: 'reg', label: 'Aircraft registration (optional)', val: r && r.reg, list: [...new Set((S.repos || []).map(x => x.reg).filter(Boolean))], ph: 'e.g. A7-BAB' },
     { k: 'from', label: 'Old parking', req: 1, val: r && r.from, list: st, ph: 'e.g. 52' },
     { k: 'to', label: 'New parking', req: 1, val: r && r.to, list: st, ph: 'e.g. 47' },
     { k: 'how', label: 'Tow or taxi', type: 'select', opts: REPO_HOW, val: (r && r.how) || 'Tow' },
@@ -3026,6 +3027,8 @@ function repoDlg(id) {
     { k: 'note', label: 'Remarks', type: 'textarea', val: r && r.note },
     byField(r && r.by)];
   fDlg(r ? 'Edit reposition' : 'Add aircraft reposition', fields, async v => {
+    const ac = v.kind === 'ac'; delete v.kind; v.acOnly = ac ? 1 : 0; if (ac) v.flt = '';
+    if (ac && !v.reg.trim()) throw new Error('enter the aircraft registration');
     v.flt = v.flt.toUpperCase().replace(/\s+/g, ''); v.reg = v.reg.toUpperCase(); v.from = v.from.toUpperCase(); v.to = v.to.toUpperCase(); v.time = v.time.replace(':', '');
     if (!v.flt && !v.reg) throw new Error('enter the flight or the aircraft registration');
     if (v.from === v.to) throw new Error('old and new parking are the same');
@@ -3037,6 +3040,9 @@ function repoDlg(id) {
     if (add.length) await Store.set('settings/stands', { list: [...known, ...add] });
     toast(r ? 'Reposition updated' : 'Reposition saved');
   }, { del: r ? async () => { await Store.del('repo/' + r._id); toast('Reposition removed'); } : null, delLbl: 'Remove reposition' });
+  const k = $('#x-kind'), fw = $('#x-flt') && $('#x-flt').closest('.f'), rl = $('label[for=x-reg]');
+  const sync = () => { const ac = k.value === 'ac'; if (fw) fw.style.display = ac ? 'none' : ''; if (rl) rl.textContent = ac ? 'Aircraft registration' : 'Aircraft registration (optional)'; };
+  if (k) { k.addEventListener('change', sync); sync(); }
 }
 /* ---------- LC ULD / basement baggage plan per flight (23DEC) ----------
    uld/{date}-{fkey} = { kind:'uld', date, month, fkey, flt, al, std, dest, ac,
@@ -3508,6 +3514,45 @@ document.addEventListener('click', async ev => {
     await saveLog(L); toast('Take-over recorded: ' + (me() || '-')); }, { ok: 'Take over' });
 });
 Object.assign(AR, { 'Undo take-over': 'إلغاء الاستلام', 'Take over again (supervisor changed)': 'استلام مرة أخرى (تغيير المشرف)', 'Supervisor changed? Take over again': 'تغير المشرف؟ استلم مرة أخرى', 'Take over': 'استلام', 'Earlier take-over: {i}': 'استلام سابق: {i}', 'Wrong account (previous supervisor still signed in)': 'حساب خاطئ (المشرف السابق ما زال مسجلاً)', 'Pressed by mistake': 'ضغطت بالخطأ', '✎ Edit': '✎ تعديل', 'Audit updated': 'تم تحديث التدقيق' });
+/* ---------- 26DEC: standing hand-over items (e.g. technical aircraft O/G for weeks). repo/{id} kind:'standing' = { func, what, reg, loc, until ('' = until removed, else 'YYYY-MM-DDTHH:MM' Saudi time), by, at, checks: { 'date-shift': {by, at, note} }, hist: [], closed: {by, at, why} }
+   Every shift's supervisor confirms each open item before handing over, until a supervisor removes it or its end time passes. ---------- */
+S.standing = [];
+{ const _sS = subscribe; subscribe = function () { _sS.apply(this, arguments); Store.watchQuery('repo', 'kind', 'standing', d => { S.standing = d || []; render(); }); }; }
+const stKey = () => S.date + '-' + S.shift;
+const ltNow = () => { const d = new Date(Date.now() + 3 * 3600e3); return d.toISOString().slice(0, 16); };
+const stOpen = (f = S.func) => (S.standing || []).filter(x => x.func === f && !x.closed && (!x.until || x.until > ltNow()) && (x.startKey || '') <= stKey());
+const stUntil = x => x.until ? 'until ' + x.until.replace('T', ' ') + ' LT' : 'until removed';
+function stBlock() {
+  const L = stOpen(), k = stKey();
+  return `<div class="stand"><h3 style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">📌 Standing items <small class="mut">(${L.length})</small><button class="sm p" data-act="stAdd" style="margin-inline-start:auto">+ Add standing item</button></h3>
+  ${L.length ? L.map(x => { const c = (x.checks || {})[k], last = Object.entries(x.checks || {}).filter(([q]) => q !== k).sort().pop(); return `<div class="ev"><div><label class="hoi ${c ? 'ok' : 'open'}" style="display:flex;gap:8px;align-items:flex-start"><input type="checkbox" data-act="stChk" data-id="${esc(x._id)}" ${c ? 'checked' : ''}> <span><b>${esc(x.what)}</b>${x.reg ? ` <span class="tag">${esc(x.reg)}</span>` : ''}${x.loc ? ` · 📍 ${esc(x.loc)}` : ''}<br><span class="sm">Still the same status this shift${c ? ` · ✓ ${stamp(c)}` : ''}</span></span></label>
+    <div class="by">Since ${stamp(x)} · ${esc(stUntil(x))}${last ? ` · last checked ${stamp(last[1])}` : ''}${(x.hist || []).length ? ` · ${x.hist.length} update(s)` : ''}</div></div>
+    <button class="sm ghost" data-act="stUpd" data-id="${esc(x._id)}" title="Status changed">✎</button><button class="sm ghost" data-act="stRm" data-id="${esc(x._id)}" title="Remove (resolved)">×</button></div>`; }).join('')
+  : '<p class="mut sm" style="margin:0">Something that stays for days, like a technical aircraft on ground? Add it once. Every next supervisor confirms it at hand-over until someone removes it.</p>'}</div>`;
+}
+{ const _dT = draw; draw = function () { try { return _dT.apply(this, arguments); } finally { try { if (view === 'shift') { const h = $('#st-ho'); if (h && !h.querySelector('.stand')) h.insertAdjacentHTML('afterbegin', stBlock()); } } catch (e) { console.error('standing', e); } } }; }
+new MutationObserver(() => { const h = document.getElementById('st-ho'); if (h && view === 'shift' && !h.querySelector('.stand')) { try { h.insertAdjacentHTML('afterbegin', stBlock()); } catch (e) {} } }).observe(document.documentElement, { childList: true, subtree: true });
+{ const _hP = hoProblems; hoProblems = function (sh = S.shift, f = S.func) { const r = _hP.apply(this, arguments); if (sh === S.shift) { const k = S.date + '-' + sh; stOpen(f).filter(x => !(x.checks || {})[k]).forEach(x => r.block.push(['ho', `Standing item not confirmed: ${x.what}${x.reg ? ' (' + x.reg + ')' : ''}`])); } return r; }; }
+const stSave = async (x, ch) => { const { _id, ...rest } = x; await Store.set('repo/' + _id, { ...rest, ...ch }); };
+document.addEventListener('change', async ev => { const t = ev.target; if (!t.matches || !t.matches('[data-act=stChk]')) return; const x = S.standing.find(y => y._id === t.dataset.id); if (!x) return; const ch = { ...(x.checks || {}) }; if (t.checked) ch[stKey()] = { by: me() || supOf(S.shift, S.func) || '-', at: nowStamp() }; else delete ch[stKey()]; await stSave(x, { checks: ch }); });
+document.addEventListener('click', async ev => {
+  const b = ev.target.closest('[data-act]'); if (!b || !['stAdd', 'stUpd', 'stRm'].includes(b.dataset.act)) return;
+  const x = b.dataset.id ? S.standing.find(y => y._id === b.dataset.id) : null;
+  if (b.dataset.act === 'stAdd') return fDlg(`Add standing item · ${S.func}`, [
+    { k: 'what', label: 'What (status)', req: 1, ph: 'e.g. Technical aircraft O/G, awaiting engine part' },
+    { k: 'reg', label: 'Aircraft registration (optional)', ph: 'e.g. A6-EET' }, { k: 'loc', label: 'Location / parking (optional)', list: typeof standList === 'function' ? standList() : [], ph: 'e.g. 52' },
+    { k: 'stay', label: 'Stays', type: 'select', opts: [['', 'Until a supervisor removes it'], ['d', 'Until a date and time']] }, { k: 'until', label: 'Until (Saudi time, only if a date is chosen)', type: 'datetime-local' }, byField()],
+    async v => { if (v.stay === 'd' && !v.until) throw new Error('Pick the date and time, or choose "until removed"'); setMe(v.by);
+      await Store.set('repo/st' + uid(), { kind: 'standing', func: S.func, what: v.what, reg: v.reg.toUpperCase(), loc: v.loc.toUpperCase(), until: v.stay === 'd' ? v.until : '', startKey: stKey(), by: v.by, at: nowStamp(), checks: { [stKey()]: { by: v.by, at: nowStamp() } }, hist: [] }); toast('Standing item added. Next shifts will confirm it at hand-over.'); }, { ok: 'Add' });
+  if (!x) return;
+  if (b.dataset.act === 'stUpd') return fDlg('Update standing item', [{ k: 'what', label: 'Status now', req: 1, val: x.what }, { k: 'loc', label: 'Location / parking', val: x.loc }, { k: 'stay', label: 'Stays', type: 'select', val: x.until ? 'd' : '', opts: [['', 'Until a supervisor removes it'], ['d', 'Until a date and time']] }, { k: 'until', label: 'Until (Saudi time)', type: 'datetime-local', val: x.until }],
+    async v => { if (v.stay === 'd' && !v.until) throw new Error('Pick the date and time'); await stSave(x, { what: v.what, loc: v.loc.toUpperCase(), until: v.stay === 'd' ? v.until : '', hist: [...(x.hist || []), { what: x.what, loc: x.loc, by: me() || '-', at: nowStamp() }], checks: { ...(x.checks || {}), [stKey()]: { by: me() || '-', at: nowStamp(), note: 'updated' } } }); toast('Standing item updated'); });
+  fDlg('Remove standing item', [{ k: 'why', label: `"${x.what}" will stop showing at hand-over. Reason`, req: 1, list: ['Aircraft serviceable / departed', 'Moved out of JED', 'Entered by mistake'], ph: 'e.g. Aircraft serviceable, departed as EK804' }],
+    async v => { await stSave(x, { closed: { by: me() || '-', at: nowStamp(), why: v.why } }); toast('Standing item removed'); }, { ok: 'Remove' });
+});
+/* daily report: open standing items */
+{ const _cT = ctxData; ctxData = function () { const c = _cT.apply(this, arguments); try { if (c) c.standing = ['LC', 'FIC'].flatMap(f => stOpen(f).map(x => `${f}: ${x.what}${x.reg ? ' (' + x.reg + ')' : ''}${x.loc ? ' @ ' + x.loc : ''} · since ${x.at} · ${stUntil(x)}`)); } catch (e) {} return c; }; }
+Object.assign(AR, { 'Standing items': 'بنود مستمرة', '+ Add standing item': '+ إضافة بند مستمر', 'Add standing item · {i}': 'إضافة بند مستمر · {i}', 'What (status)': 'الوصف (الحالة)', 'Location / parking (optional)': 'الموقع / الموقف (اختياري)', 'Stays': 'يستمر', 'Until a supervisor removes it': 'حتى يحذفه أحد المشرفين', 'Until a date and time': 'حتى تاريخ ووقت محدد', 'Until (Saudi time, only if a date is chosen)': 'حتى (توقيت السعودية، عند اختيار تاريخ)', 'Update standing item': 'تحديث البند المستمر', 'Remove standing item': 'حذف البند المستمر', 'Status now': 'الحالة الآن', 'What is moved': 'ما الذي يتم نقله', 'A flight (with flight number)': 'رحلة (برقم رحلة)', 'Aircraft only (registration, no flight)': 'طائرة فقط (التسجيل بدون رحلة)', 'Aircraft registration': 'تسجيل الطائرة' });
 /* ---------- routing & boot ---------- */
 const route = () => { let h = location.hash.slice(1); h = ALIAS[h] || h; view = VIEWS[h] ? h : 'shift'; render(); };
 window.addEventListener('hashchange', route);
