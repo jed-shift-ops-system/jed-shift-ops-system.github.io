@@ -3640,6 +3640,95 @@ document.addEventListener('click', ev => { const b = ev.target.closest('[data-ac
 /* agent page: cover button beside Scan */
 { const _tb = tfBtn; tfBtn = function (f, sh, func) { const h = _tb(f, sh, func); return h && tcOn() && func === 'LC' && !f.task && !f.grp ? h + `<button class="sm ghost" data-act="tcFl" data-k="${esc(f.k)}">🗂 Trip file cover</button>` : h; }; }
 Object.assign(AR, { 'Trip file cover': 'غلاف ملف الرحلة', '🗂 Trip file cover': '🗂 غلاف ملف الرحلة', '🗂 Cover': '🗂 الغلاف', '🖨 Print / PDF': '🖨 طباعة / PDF', 'Trip file cover saved': 'تم حفظ غلاف ملف الرحلة', 'Checklist times': 'أوقات قائمة التحقق', 'Documents in / out': 'المستندات الواردة / الصادرة', 'Pax in': 'الركاب القادمون', 'Pax out': 'الركاب المغادرون' });
+/* ---------- free text reading of scanned pages (Tesseract, bundled in lib/ocr, runs on the device: no AI, no credits) ----------
+   Reads typed telex pages: LDM (pax by class + infants, reg), MVT (AA on-block = ATA, AD off-block = ATD), loadsheet (pax out, reg).
+   Results only fill blank boxes on the cover; staff check every value before printing. */
+function tcParse(txt) {
+  const T = String(txt || '').toUpperCase().replace(/[|~_]/g, ' '), out = { pin: {}, pout: {}, ck: {} }, num = s => String(s).replace(/O/g, '0').replace(/[IL]/g, '1').replace(/S/g, '5').replace(/B/g, '8');
+  const cls = (cfg, arr) => { const L = (cfg || '').match(/[FJY]/g) || (arr.length >= 3 ? ['F', 'J', 'Y'] : arr.length === 2 ? ['J', 'Y'] : ['Y']); const o = {}; arr.forEach((v, i) => { if (L[i]) o[L[i]] = String(+v); }); return o; };
+  // LDM: -STN.M/F/C/I.0.T...<newline>.PAX/a/b/c   (STN = JED -> inbound, else outbound)
+  const ldm = /-([A-Z]{3})\.(\d{1,3})\/(\d{1,3})\/(\d{1,3})\/(\d{1,3})\.[\s\S]{0,160}?\.?PAX\/(\d{1,3})(?:\s*\/\s*(\d{1,3}))?(?:\s*\/\s*(\d{1,3}))?/g; let m;
+  while ((m = ldm.exec(T))) { const head = T.slice(Math.max(0, m.index - 160), m.index), cfg = (head.match(/(\d{1,3}F\/?)?\d{1,3}J\/?\d{1,3}Y/g) || []).pop() || '';
+    const g = m[1] === 'JED' ? 'pin' : 'pout', p = cls(cfg, [m[6], m[7], m[8]].filter(v => v != null)); p.INF = String(+m[5]);
+    Object.keys(p).forEach(c => { if (out[g][c] == null) out[g][c] = p[c]; });
+    const rg = head.match(/\/\d{1,2}\.([A-Z0-9]{1,2}-?[A-Z0-9]{3,4})\./); if (rg && /\d/.test(rg[1]) && !out.reg) out.reg = rg[1]; }
+  // loadsheet: "PAX 3/ 44/ 382" (outbound) when no outbound LDM was read
+  const ls = T.match(/LOADSHE[EI]?T[\s\S]{0,900}?\bPAX\s+(\d{1,3})\/\s*(\d{1,3})(?:\/\s*(\d{1,3}))?/);
+  if (ls && !Object.keys(out.pout).length) out.pout = cls('', [ls[1], ls[2], ls[3]].filter(v => v != null));
+  // MVT: header "... <STN> MOVEMENT MESSAGE" names the flight's origin. AD (off-block/airborne) counts only from JED, AA (touchdown/on-block) only from another station.
+  const hm = s => { const v = num(s).slice(2, 6); return +v.slice(0, 2) < 24 && +v.slice(2) < 60 ? v : ''; };
+  const hd = [...T.matchAll(/([A-Z0-9]{3})\s+MOV[A-Z]*\s+ME[A-Z]*/g)];
+  hd.forEach((h, i) => { const seg = T.slice(h.index + h[0].length, i + 1 < hd.length ? hd[i + 1].index : T.length), jed = /^JE/.test(h[1]) || /FD[^\n]{0,30}\.\s*JED\b/.test(seg.slice(0, 260));
+    const ad = seg.match(/\bAD\s*[^A-Z0-9\n]{0,3}([0-9OISLB]{6})(?:\s*\/\s*([0-9OISLB]{6}))?/), aa = seg.match(/\bAA\s*[^A-Z0-9\n]{0,3}([0-9OISLB]{6})(?:\s*\/\s*([0-9OISLB]{6}))?/);
+    if (jed && ad && !out.atd) out.atd = hm(ad[1]); if (!jed && aa && aa[2] && !out.ata) out.ata = hm(aa[2]); /* on-block only; touchdown alone is not ATA */ });
+  return out;
+}
+const tcMergeRead = (a, b) => { const o = JSON.parse(JSON.stringify(a || { pin: {}, pout: {}, ck: {} })); ['reg', 'ata', 'atd'].forEach(k => { if (!o[k] && b[k]) o[k] = b[k]; }); ['pin', 'pout'].forEach(g => { o[g] = o[g] || {}; Object.keys(b[g] || {}).forEach(c => { if (o[g][c] == null) o[g][c] = b[g][c]; }); }); return o; };
+/* clean a photo for reading: grey, upscale small pages, local threshold (dot-matrix print on lined paper) */
+async function tcPrep(url) {
+  const im = await new Promise((ok, no) => { const i = new Image(); i.crossOrigin = 'anonymous'; i.onload = () => ok(i); i.onerror = () => no(new Error('page image did not load')); i.src = url; });
+  const sc = im.naturalWidth < 1700 ? 2 : 1, W = im.naturalWidth * sc, H = im.naturalHeight * sc, cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+  const g = cv.getContext('2d'); g.drawImage(im, 0, 0, W, H); const d = g.getImageData(0, 0, W, H), px = d.data, n = W * H, gr = new Uint8Array(n);
+  for (let i = 0; i < n; i++) gr[i] = (px[4 * i] * 77 + px[4 * i + 1] * 150 + px[4 * i + 2] * 29) >> 8;
+  const I = new Uint32Array((W + 1) * (H + 1)); for (let y = 0; y < H; y++) { let s = 0; for (let x = 0; x < W; x++) { s += gr[y * W + x]; I[(y + 1) * (W + 1) + x + 1] = I[y * (W + 1) + x + 1] + s; } }
+  const r = 20; for (let y = 0; y < H; y++) { const y0 = Math.max(0, y - r), y1 = Math.min(H, y + r + 1); for (let x = 0; x < W; x++) { const x0 = Math.max(0, x - r), x1 = Math.min(W, x + r + 1);
+    const m = (I[y1 * (W + 1) + x1] - I[y0 * (W + 1) + x1] - I[y1 * (W + 1) + x0] + I[y0 * (W + 1) + x0]) / ((y1 - y0) * (x1 - x0)), v = gr[y * W + x] < m - 12 ? 0 : 255, j = 4 * (y * W + x); px[j] = px[j + 1] = px[j + 2] = v; } }
+  g.putImageData(d, 0, 0); return cv;
+}
+let tcWorker = null;
+async function tcOcr() {
+  if (tcWorker) return tcWorker;
+  const base = new URL('lib/ocr/', location.href).href;
+  if (typeof Tesseract === 'undefined') await new Promise((ok, no) => { const s = document.createElement('script'); s.src = base + 'tesseract.min.js'; s.onload = ok; s.onerror = () => no(new Error('text reader did not load')); document.head.appendChild(s); });
+  tcWorker = await Tesseract.createWorker('eng', 1, { workerPath: base + 'worker.min.js', corePath: base, langPath: base, gzip: true });
+  return tcWorker;
+}
+async function tcReadScans(k, onStep) {
+  const sc = tfScans(k), st = await scanStore(); if (!st) throw new Error('Scanned files are not available in this view');
+  const pages = []; sc.forEach(s => s.pages.forEach(p => pages.push(p))); if (!pages.length) throw new Error('No scanned documents on this flight yet');
+  const w = await tcOcr(); let res = { pin: {}, pout: {}, ck: {} }, i = 0;
+  for (const p of pages) { onStep && onStep(++i, pages.length); try { const cv = await tcPrep(await st.url(p.id)); const r = await w.recognize(cv); res = tcMergeRead(res, tcParse(r.data.text)); } catch (e) {} }
+  return res;
+}
+/* cover dialog: "Read from scans" */
+{ const _tc = tcDlg; tcDlg = function (k) { _tc(k); const row = $('#dlg').querySelector('.row:last-child'); if (!row || !tcOn()) return;
+  row.insertAdjacentHTML('afterbegin', `<button type="button" class="ghost" id="tcRead" title="Reads the typed telex pages (MVT, LDM, loadsheet) on this device. Free, no AI. Fills blank boxes only.">🔍 Read from scans</button>`);
+  $('#tcRead').onclick = async () => { const b = $('#tcRead'); b.disabled = true;
+    try { const r = await tcReadScans(k, (i, n) => { b.textContent = `Reading page ${i} of ${n}…`; });
+      const d = $('#dlg'); let n = 0; const put = (sel, v) => { const el = d.querySelector(`[data-tc="${sel}"]`); if (el && !el.value && v) { el.value = v; el.style.background = 'var(--warnbg,#fff6d6)'; n++; } };
+      ['reg', 'ata', 'atd'].forEach(f => put(f, r[f])); ['pin', 'pout'].forEach(g => TC_PAX.forEach(c => put(`${g}.${c}`, (r[g] || {})[c])));
+      const t = tfOf(k); if (t) await tfSave(t, { coverRead: r }, 'coverRead', 'Text read from scans');
+      toast(n ? `${n} box(es) filled from the scans (yellow). Check them against the documents.` : 'Nothing new could be read. Fill the boxes by hand.');
+    } catch (e) { toast('Could not read: ' + (e.message || e)); }
+    b.disabled = false; b.textContent = '🔍 Read from scans'; };
+}; }
+Object.assign(AR, { '🔍 Read from scans': '🔍 قراءة من المستندات الممسوحة', 'Nothing new could be read. Fill the boxes by hand.': 'لم تتم قراءة بيانات جديدة. أكمل الخانات يدوياً.' });
+/* ---------- language switch must never lose work (supervisor report 27DEC) ----------
+   The switch reloads the page. Before it does: refuse while a form is open, send any allocation change still waiting to save,
+   and remember the date, shift, function, page and every typed-but-unsaved field. After the reload they are put back. */
+const LANG_KEEP = 'sgs-langkeep';
+{ try { const k = JSON.parse(sessionStorage.getItem(LANG_KEEP) || 'null');
+  if (k && Date.now() - k.t < 5 * 60e3) { if (k.date) S.date = k.date; if (k.shift) S.shift = k.shift; if (k.func && FUNCS[k.func]) S.func = k.func; window.__langKeep = k; }
+  else sessionStorage.removeItem(LANG_KEEP); } catch (e) {} }
+async function langSwitch() {
+  const d = $('#dlg'); if (d && d.open) return toast(LANG === 'ar' ? 'احفظ النموذج المفتوح أو أغلقه أولاً، ثم غيّر اللغة' : 'Save or close the open form first, then change the language');
+  const a = document.activeElement; if (a && a.blur) a.blur();
+  await new Promise(r => setTimeout(r, 80)); /* let a field's change/blur handler run */
+  try { /* send allocation saves that are still waiting on their 600 ms timer */
+    const pend = Object.keys(saveT).filter(k => saveT[k]); for (const sh of pend) { clearTimeout(saveT[sh]); saveT[sh] = null; const al = S.alloc[S.func + sh] || Object.values(S.alloc).find(x => x && x.shift === sh); if (al) await Store.set(`alloc/${al.date}-${al.func}-${al.shift}`, al); }
+  } catch (e) { return toast('Not saved yet, so the language was not changed: ' + (e.message || e)); }
+  const typed = []; $('#main').querySelectorAll('input,select,textarea').forEach(el => { const k = fKeyOf(el); if (!k || /password|file/.test(el.type)) return; if (dirtyV.has(k)) typed.push([k, dirtyV.get(k)]); });
+  const open = [...$('#main').querySelectorAll('details[open]')].map(x => x.id || '').filter(Boolean);
+  try { sessionStorage.setItem(LANG_KEEP, JSON.stringify({ t: Date.now(), date: S.date, shift: S.shift, func: S.func, view, hash: location.hash, typed, open, y: window.scrollY })); localStorage.setItem('sgs-lang', LANG === 'ar' ? 'en' : 'ar'); } catch (e) {}
+  location.reload();
+}
+{ const b = document.getElementById('langBtn'); if (b) b.onclick = langSwitch; } /* setupLang() already ran in part 26 */
+/* after the reload: put typed values back once the page has its data, then forget them */
+{ const _d = draw; let done = false; draw = function () { _d.apply(this, arguments); const k = window.__langKeep; if (done || !k || !SESSION || S.mode === 'connecting') return;
+  done = true; window.__langKeep = null; try { sessionStorage.removeItem(LANG_KEEP); } catch (e) {}
+  if (k.view && k.view !== view && VIEWS[k.view]) { view = k.view; try { history.replaceState(null, '', k.hash || '#' + k.view); } catch (e) {} }
+  setTimeout(() => { (k.typed || []).forEach(([key, v]) => dirtyV.set(key, v)); dirtyView = [view, S.date, S.shift, S.func].join('|'); keepDirty();
+    (k.open || []).forEach(id => { const x = document.getElementById(id); if (x) x.open = true; }); if (k.y) window.scrollTo(0, k.y); }, 400); }; }
 /* ---------- routing & boot ---------- */
 const route = () => { let h = location.hash.slice(1); h = ALIAS[h] || h; view = VIEWS[h] ? h : 'shift'; render(); };
 window.addEventListener('hashchange', route);
