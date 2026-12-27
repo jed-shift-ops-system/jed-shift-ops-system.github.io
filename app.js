@@ -844,7 +844,7 @@ const dlyLastLine = d => { const x = dlyLast(d); return x ? `<div class="dlu">La
 function partTxt(d, p) {
   const x = d[p]; if (!x) return '';
   return (p === 'lc' ? `${x.code || '-'} · ${x.time || '-'} · ${x.reason || ''}${x.given ? ' · given by ' + x.given : ''}${x.conf ? ' · confirmed by ' + x.conf : ''} · MVT ${x.mvt ? 'sent' : 'not sent'}`
-    : `FIDS ${x.code || '-'} · ${x.time || '-'} · ${x.text || ''}${x.inf ? ' · given by ' + x.inf : ''} · ${x.chg ? 'chargeable on SGS' : 'not chargeable on SGS'}`) + (x.amd ? ' · ' + amdLine(x, p) : '');
+    : `FIDS ${x.code || '-'} · ${x.time || '-'} · ${x.text || ''}${x.inf ? ' · given by ' + x.inf : ''} · ${x.chg ? 'chargeable on SGS' + ((x.chgC || []).length ? ' (code ' + x.chgC.join(', ') + ')' : '') : 'not chargeable on SGS'}${x.atd ? ' · ATD ' + x.atd + 'z' : ''}`) + (x.amd ? ' · ' + amdLine(x, p) : '');
 }
 function partCell(d, p) {
   const x = d[p]; if (!x) return `<span class="tag am">${p === 'lc' ? 'LC' : 'FIC'} part missing</span>`;
@@ -867,7 +867,7 @@ function delayDlg(id) {
   if (!d) fields.push({ k: 'flt', label: 'Flight', req: 1, list: flts, ph: 'e.g. QR1189' });
   if (f === 'LC') fields.push({ k: 'code', label: 'IATA delay code(s), several joined with //', req: 1, val: p.code, ph: '93//89', list: iataList() }, { k: 'time', label: 'Delay time', req: 1, val: p.time, ph: '0035//0010' }, { k: 'reason', label: 'Reason', req: 1, val: p.reason, ph: 'LATE ARR // ATC' },
     { k: 'given', label: 'Delay given by (airline)', req: 1, val: p.given, ph: 'e.g. QR station manager' }, { k: 'conf', label: 'Confirmed by (SGS)', req: 1, val: p.conf, list: dmOn(d ? d.shift : S.shift).map(x => 'TRC DM ' + x.st.name), ph: 'e.g. TRC DM Ahmed' }, { k: 'mvt', label: 'MVT sent with this delay', type: 'check', val: p.mvt });
-  else fields.push({ k: 'code', label: 'Final IATA delay code in FIDS', req: 1, val: p.code, ph: '93', list: iataList() }, { k: 'time', label: 'Delay time', req: 1, val: p.time }, { k: 'text', label: 'FIDS text', req: 1, type: 'textarea', val: p.text }, { k: 'inf', label: 'Final code given by', req: 1, val: p.inf, list: ['LC supervisor', 'Airline station', 'TRC DM', 'Airport ops (AOCC)'], ph: 'e.g. LC supervisor, QR station' }, { k: 'chg', label: 'Chargeable on SGS', type: 'check', val: p.chg });
+  else fields.push({ k: 'code', label: 'Final IATA delay code in FIDS', req: 1, val: p.code, ph: '93', list: iataList() }, { k: 'time', label: 'Delay time', req: 1, val: p.time }, { k: 'text', label: 'FIDS text', req: 1, type: 'textarea', val: p.text }, { k: 'inf', label: 'Final code given by', req: 1, val: p.inf, list: ['LC supervisor', 'Airline station', 'TRC DM', 'Airport ops (AOCC)'], ph: 'e.g. LC supervisor, QR station' }, { k: 'chg', label: 'Chargeable on SGS', type: 'check', val: p.chg }, { k: 'chgC', label: 'If more than one code: which codes are SGS\'s (only when chargeable)', val: (p.chgC || []).join(', '), ph: 'e.g. 32' }, { k: 'atd', label: 'Actual departure (ATD), HHMM UTC (optional)', val: p.atd, ph: 'e.g. 1842' });
   const amend = !!(d && d[mine]);
   if (amend) fields.push({ k: 'amdBy', label: 'Change informed by (who told us)', val: '', list: dlyInfList(d), ph: 'e.g. QR station manager, TRC DM, apron control' }, { k: 'amdNote', label: 'Comment on the change', type: 'textarea', val: '', ph: 'e.g. ETD revised, new delay time 0045' }, { k: 'amdFix', label: 'Only correcting my own typing (no new information)', type: 'check', val: false });
   fields.push(byField(p.by));
@@ -876,10 +876,13 @@ function delayDlg(id) {
   fDlg(`${amend ? 'Amend delay' : d ? 'Delay' : 'Add delay'} · ${f} part`, fields, async v => {
     { const er = dlyCheck(v.code, v.time); if (er) throw new Error(er); }
     v.code = v.code.split('//').map(c => iataNum(c) || c.trim()).join('//');
+    if (f !== 'LC') { v.atd = (v.atd || '').replace(/\D/g, ''); if (v.atd && !/^([01]\d|2[0-3])[0-5]\d$/.test(v.atd)) throw new Error('ATD: write the time as HHMM UTC, e.g. 1842');
+      const codes = v.code.split('//').map(c => c.trim()); v.chgC = !v.chg ? [] : String(v.chgC || '').split(/[\s,;\/]+/).filter(Boolean).map(c => iataNum(c) || c.trim());
+      const bad = v.chgC.filter(c => !codes.includes(c)); if (bad.length) throw new Error('SGS codes must be among the delay codes (' + codes.join(', ') + '): ' + bad.join(', ')); }
     const { amdBy, amdNote, amdFix } = v; delete v.amdBy; delete v.amdNote; delete v.amdFix;
     let hist = null, amd = null;
     if (amend) {
-      const keys = f === 'LC' ? ['code', 'time', 'reason', 'given', 'conf', 'mvt'] : ['code', 'time', 'text', 'inf', 'chg'];
+      const keys = f === 'LC' ? ['code', 'time', 'reason', 'given', 'conf', 'mvt'] : ['code', 'time', 'text', 'inf', 'chg', 'chgC', 'atd'];
       const changed = keys.filter(k => String(p[k] == null ? '' : p[k]) !== String(v[k] == null ? '' : v[k]));
       if (!changed.length && !amdNote) throw new Error('nothing changed');
       if (!amdFix && !amdBy) throw new Error('enter who informed you of the change, or tick "Only correcting my own typing"');
@@ -3729,6 +3732,176 @@ async function langSwitch() {
   if (k.view && k.view !== view && VIEWS[k.view]) { view = k.view; try { history.replaceState(null, '', k.hash || '#' + k.view); } catch (e) {} }
   setTimeout(() => { (k.typed || []).forEach(([key, v]) => dirtyV.set(key, v)); dirtyView = [view, S.date, S.shift, S.func].join('|'); keepDirty();
     (k.open || []).forEach(id => { const x = document.getElementById(id); if (x) x.open = true; }); if (k.y) window.scrollTo(0, k.y); }, 400); }; }
+/* ---------- Ramp shift reports (draft, admin-only tab #ramp) ----------
+   Built from the Ramp Supervisor and Ramp Coordinator email reports (26DEC). Two levels: coordinators (one per location) report to the
+   shift supervisor; the supervisor's report pulls in the coordinators, reviews each one (reviewed / returned with a note) and can correct it.
+   fsurvey/{id} { kind:'ramprep', type:'sup'|'co', date, month, shift, loc, name, prn, f:{...}, by, at, edBy, edAt, rev:{st,by,at,note}, hist[] } */
+const RR_LOC = [['NEW', 'New airport', 'المطار الجديد'], ['OLD', 'Old airport', 'المطار القديم'], ['XY', 'flynas', 'طيران ناس'], ['TK', 'Turkish Airlines', 'الخطوط التركية']];
+const RR_YN = [['', '-'], ['yes', 'Yes / نعم'], ['no', 'No / لا'], ['na', 'N/A']];
+/* [key, English, Arabic, type, extra] ; type: t text, a textarea, n number, h time HHMM, yn yes/no, s section heading */
+const RR_SUP = [
+  ['_1', 'Coordinators', 'المنسقين', 's'],
+  ['coNEW', 'New airport coordinator', 'منسق المطار الجديد', 't'], ['coOLD', 'Old airport coordinator', 'منسق المطار القديم', 't'], ['coXY', 'flynas coordinator', 'منسق طيران ناس', 't'], ['coTK', 'Turkish Airlines coordinator', 'منسق الخطوط التركية', 't'],
+  ['_2', 'Shift numbers', 'أعداد النوبة', 's'],
+  ['nShift', 'Shift staff', 'أعداد النوبة', 'n'], ['nBag', 'Baggage representatives', 'أعداد ممثلي الأمتعة', 'n'], ['nOps', 'Equipment operators', 'أعداد مشغلي المعدات', 'n'], ['nLab', 'Labour', 'أعداد العمالة', 't', 'e.g. 34-77'],
+  ['absent', 'Absence (PRNs, notes)', 'الغياب', 'a', 'e.g. 15043780 15047441 … 07 GW'],
+  ['_3', 'Notes', 'الملاحظات', 's'],
+  ['opsNote', 'Operational notes', 'الملاحظات التشغيلية', 'a'], ['dlyFlt', 'Delayed flights', 'الرحلات المتأخرة', 'a'], ['safety', 'Safety notes', 'ملاحظات السلامة', 'a'], ['general', 'General notes', 'ملاحظات عامة', 'a'],
+  ['opsReq', 'Operational requirements', 'المتطلبات التشغيلية', 'a'], ['incident', 'Incidents or reports, and action taken', 'الحوادث أو البلاغات والإجراءات المتبعة', 'a'],
+  ['_4', 'Checks', 'التحقق', 's'],
+  ['qSafety', 'Safety tools complete for all flights?', 'هل قمت بالتأكد من اكتمال أدوات السلامة لجميع الرحلات؟', 'yn'],
+  ['qLir', 'All operators assigned to wide-body aircraft have a copy of the LIR?', 'هل جميع المشغلين المعينين على الطائرات ذات البدن العريض لديهم نسخة من LIR؟', 'yn'],
+  ['qNet', 'flynas XY643 and XY555 baggage hold net secured?', 'هل قمت بالتأكد من تأمين شبك مستودع الأمتعة لرحلة فلاي ناس XY643 و XY555؟', 'yn'],
+  ['_5', 'Shift handover', 'تسليم النوبة', 's'],
+  ['car', 'Vehicle number', 'رقم السيارة', 't', 'e.g. 148'], ['carIn', 'Vehicle received (LT)', 'وقت استلام السيارة', 'h'], ['carOut', 'Vehicle handed over (LT)', 'وقت تسليم السيارة', 'h'],
+  ['hoTo', 'Shift handed over to supervisor', 'تم تسليم النوبة للمشرف', 't'],
+  ['next', 'Recommendations for the next shift', 'التوصيات للنوبة التالية', 'a']];
+const RR_CO = [
+  ['_1', 'Baggage delays', 'تأخير الأمتعة', 's'],
+  ['dlyFlt', 'Delayed flights (tunnel report)', 'الرحلات المتأخرة حسب تقرير النفق', 'a'], ['dlyWhy', 'Reasons for baggage delay', 'أسباب تأخير الأمتعة', 'a'],
+  ['_2', 'Non-powered equipment handed over', 'المعدات غير المقودة', 's'],
+  ['dollies', 'Container dollies handed over', 'حاملات الحاويات التي تم تسليمها', 'n'], ['carts', 'Baggage carts handed over', 'العربيات التي تم تسليمها', 'n'],
+  ['_3', 'Checks and notes', 'الملاحظات والمتطلبات التشغيلية', 's'],
+  ['qSafety', 'Safety tools complete and safety procedures followed by all staff?', 'هل قمت بالتأكد من اكتمال أدوات السلامة واتباع إجراءات السلامة لجميع الموظفين؟', 'yn'],
+  ['qEmpty', 'Empty containers and carts removed from the aircraft stand?', 'هل تم سحب الحاويات الفارغة والعربيات من موقف الطائرة؟', 'yn'],
+  ['qSecure', 'Dollies and carts secured?', 'هل تم تأمين حاملات الحاويات والعربيات؟', 'yn'],
+  ['general', 'General notes', 'ملاحظات عامة', 'a'], ['safety', 'Safety notes', 'ملاحظات السلامة', 'a'], ['opsReq', 'Operational requirements', 'المتطلبات التشغيلية', 'a'],
+  ['_4', 'Shift handover', 'تسليم النوبة', 's'],
+  ['car', 'Vehicle number', 'رقم السيارة', 't', 'e.g. 071'], ['carIn', 'Vehicle received (LT)', 'وقت استلام السيارة', 'h'], ['carOut', 'Vehicle handed over (LT)', 'وقت تسليم السيارة', 'h'],
+  ['hoTo', 'Shift handed over to coordinator', 'تم تسليم النوبة للمنسق', 't'],
+  ['next', 'Recommendations for the next shift', 'التوصيات للنوبة التالية', 'a']];
+let rrList = null;
+const rrAll = () => (rrList || []).filter(r => r.kind === 'ramprep');
+const rrOf = (type, date = S.date, shift = S.shift) => rrAll().filter(r => r.type === type && r.date === date && r.shift === shift);
+const rrLocName = k => { const l = RR_LOC.find(x => x[0] === k); return l ? l[1] : (k === 'ALL' ? 'All' : k || ''); };
+const rrLbl = x => `${x[1]} · ${x[2]}`;
+const rrVal = (x, v) => x[3] === 'yn' ? ({ yes: 'Yes · نعم', no: 'No · لا', na: 'N/A' }[v] || '') : (v || '');
+function rrWatch() { if (rrList) return; rrList = []; Store.watchQuery('fsurvey', 'kind', 'ramprep', d => { rrList = d; if (view === 'ramp') render(); }); }
+function rrForm(type, r, loc) {
+  const F = type === 'sup' ? RR_SUP : RR_CO, f = (r && r.f) || {};
+  if (type === 'sup' && !r) rrOf('co').forEach(c => { if (!f['co' + c.loc]) f['co' + c.loc] = c.name; }); /* coordinators who already reported this shift */
+  const inp = x => { const id = 'rr-' + x[0], v = f[x[0]] == null ? '' : f[x[0]], ph = x[4] ? `placeholder="${esc(x[4])}"` : '';
+    if (x[3] === 'a') return `<textarea id="${id}" rows="2" ${ph}>${esc(v)}</textarea>`;
+    if (x[3] === 'yn') return `<select id="${id}">${RR_YN.map(([k, t]) => `<option value="${k}" ${v === k ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
+    return `<input id="${id}" ${x[3] === 'n' ? 'inputmode="numeric"' : ''} ${x[3] === 'h' ? 'inputmode="numeric" maxlength="4" placeholder="HHMM"' : ph} value="${esc(v)}">`; };
+  const locSel = type === 'co' ? `<div class="f"><label for="rr-loc">Location · الموقع التشغيلي</label><select id="rr-loc" required>${RR_LOC.map(([k, en, ar]) => `<option value="${k}" ${(r ? r.loc : loc) === k ? 'selected' : ''}>${en} · ${ar}</option>`).join('')}</select></div>`
+    : `<div class="f"><label for="rr-loc">Location · الموقع التشغيلي</label><input id="rr-loc" value="${esc(r ? r.loc : 'ALL')}"></div>`;
+  openDlg(`<h3 style="margin:0">${type === 'sup' ? 'Ramp supervisor shift report · تقرير مشرف النوبة' : 'Ramp coordinator report · تقرير المنسق'}</h3>
+    <p class="sm mut" style="margin:2px 0 8px">${esc(fmtD(S.date))} · shift ${esc(S.shift)}${r ? ` · saved by ${esc(r.by)} ${esc(r.at)}` : ''}</p>
+    <div class="fg">${locSel}<div class="f"><label for="rr-name">${type === 'sup' ? 'Supervisor name · اسم المشرف' : 'Coordinator name · الاسم'}</label><input id="rr-name" required value="${esc(r ? r.name : '')}"></div>
+    <div class="f"><label for="rr-prn">PRN · الرقم الوظيفي</label><input id="rr-prn" inputmode="numeric" value="${esc(r ? r.prn : '')}"></div></div>
+    ${F.map(x => x[3] === 's' ? `<h4 style="margin:12px 0 4px">${esc(rrLbl(x))}</h4>` : `<div class="f"><label for="rr-${x[0]}">${esc(rrLbl(x))}</label>${inp(x)}</div>`).join('')}
+    <div class="row dlgact" style="justify-content:flex-end"><button type="button" class="ghost" id="dCancel">Cancel</button><button class="p">Save report</button></div>`, async () => {
+    const name = $('#rr-name').value.trim(); if (!name) throw new Error('Write the name');
+    const v = {}; F.filter(x => x[3] !== 's').forEach(x => { v[x[0]] = $('#rr-' + x[0]).value.trim(); if (x[3] === 'h' && v[x[0]] && !/^\d{3,4}$/.test(v[x[0]])) throw new Error(x[1] + ': write the time as HHMM'); });
+    const lc = $('#rr-loc').value.trim() || 'ALL', by = me() || SESSION.name;
+    if (type === 'co' && !r && rrOf('co').some(c => c.loc === lc)) throw new Error(rrLocName(lc) + ' already has a coordinator report this shift: open it and edit');
+    const base = r ? (({ _id, ...x }) => x)(r) : { kind: 'ramprep', type, date: S.date, month: S.date.slice(0, 7), shift: S.shift, by, at: nowStamp() };
+    const rec = { ...base, loc: lc, name, prn: $('#rr-prn').value.trim(), f: v };
+    if (r) { rec.hist = [...(r.hist || []), { f: r.f, name: r.name, by: r.edBy || r.by, at: r.edAt || r.at }]; rec.edBy = by; rec.edAt = nowStamp(); if (r.rev && r.rev.st === 'ret') rec.rev = { ...r.rev, st: 'fixed' }; }
+    await Store.set('fsurvey/' + (r ? r._id : `rr-${type}-${S.date}-${S.shift}-${type === 'co' ? lc : 'SUP'}`), rec); toast('Report saved');
+  });
+}
+function rrPaper(r) {
+  const F = r.type === 'sup' ? RR_SUP : RR_CO, f = r.f || {};
+  const rows = F.map(x => x[3] === 's' ? `<tr><th colspan="2" style="background:#e8eef5">${esc(rrLbl(x))}</th></tr>` : f[x[0]] ? `<tr><td style="width:45%">${esc(x[1])}<br><span dir="rtl" style="color:#555">${esc(x[2])}</span></td><td>${esc(rrVal(x, f[x[0]])).replace(/\n/g, '<br>')}</td></tr>` : '').join('');
+  return `<div class="doc"><h2 style="margin:0 0 4px">${r.type === 'sup' ? 'Shift supervisor report · تقرير مشرف النوبة' : 'Shift coordinator report · تقرير المنسق'}</h2>
+    <p class="meta">Date ${esc(r.date)} · Shift ${esc(r.shift)} · ${esc(rrLocName(r.loc))} · ${esc(r.name)} ${esc(r.prn || '')}</p><table class="tbl">${rows}</table>
+    ${r.rev ? `<p class="sm">Supervisor review: ${esc({ ok: 'Reviewed', ret: 'Returned', fixed: 'Corrected after return' }[r.rev.st] || '')} by ${esc(r.rev.by)} · ${esc(r.rev.at)}${r.rev.note ? ' · ' + esc(r.rev.note) : ''}</p>` : ''}
+    <p class="sm" style="color:#666">Entered by ${esc(r.by)} · ${esc(r.at)}${r.edBy ? ` · edited by ${esc(r.edBy)} ${esc(r.edAt)}` : ''}</p></div>`;
+}
+function rrText(r) { const F = r.type === 'sup' ? RR_SUP : RR_CO, f = r.f || {};
+  return [`${r.type === 'sup' ? 'SHIFT SUPERVISOR REPORT' : 'SHIFT COORDINATOR REPORT'} · Date ${r.date} · Shift ${r.shift} · ${rrLocName(r.loc)} · ${r.name} ${r.prn || ''}`, ...F.map(x => x[3] === 's' ? `\n== ${x[1]} / ${x[2]}` : f[x[0]] ? `${x[1]} / ${x[2]}: ${rrVal(x, f[x[0]])}` : '').filter(Boolean)].join('\n'); }
+function rrShow(id) { const r = rrAll().find(x => x._id === id); if (!r) return;
+  openDlg(`<div class="paper" style="max-height:60vh;overflow:auto">${rrPaper(r)}</div><div class="row dlgact" style="justify-content:flex-end"><button type="button" class="ghost" id="dCancel">Close</button><button type="button" class="ghost" id="rrCopy">Copy text</button><button type="button" class="ghost" id="rrPdf">Download PDF</button><button type="button" class="p" id="rrEd">Edit</button></div>`, async () => {});
+  $('#rrCopy').onclick = () => copy(rrText(r));
+  $('#rrPdf').onclick = async () => { const el = document.createElement('div'); el.innerHTML = rrPaper(r); const fn = `Ramp_${r.type === 'sup' ? 'supervisor' : 'coordinator_' + r.loc}_${r.date}_${r.shift}`; toast('Making the PDF…'); try { save(fn + '.pdf', await docPdf(el.firstChild, fn, fn.replace(/_/g, ' '))); } catch (e) { toast('PDF failed: ' + (e.message || e)); } };
+  $('#rrEd').onclick = () => { $('#dlg').close(); setTimeout(() => rrForm(r.type, r), 50); }; }
+function rrCard() {
+  rrWatch(); const sup = rrOf('sup')[0], co = rrOf('co'), miss = RR_LOC.filter(l => !co.some(c => c.loc === l[0]));
+  const st = c => !c.rev ? '<span class="tag am">Waiting for supervisor review</span>' : c.rev.st === 'ok' ? '<span class="tag ok">Reviewed</span>' : c.rev.st === 'ret' ? '<span class="tag bad">Returned to coordinator</span>' : '<span class="tag am">Corrected, review again</span>';
+  return `<div class="card"><h2>0 · Shift reports <small>draft · ${esc(fmtD(S.date))} · shift ${esc(S.shift)}</small></h2>
+    <p class="sm">Coordinators send one report per location. The shift supervisor's report pulls in the coordinators, reviews each report, and can correct one or send it back. Pick the date and shift at the top. Hidden: only admins see this page for now.</p>
+    <h4 style="margin:10px 0 4px">Coordinator reports (${co.length} of ${RR_LOC.length})</h4>
+    ${co.map(c => `<div class="ev"><div style="flex:1"><b>${esc(rrLocName(c.loc))}</b> · ${esc(c.name)} ${st(c)}<div class="sm mut">${c.f.dlyFlt ? 'Delays: ' + esc(String(c.f.dlyFlt).slice(0, 80)) + ' · ' : ''}dollies ${esc(c.f.dollies || '-')} · carts ${esc(c.f.carts || '-')}${c.rev && c.rev.note ? ' · supervisor: ' + esc(c.rev.note) : ''}</div><div class="by">${esc(c.by)} · ${esc(c.at)}${c.edBy ? ' · edited by ' + esc(c.edBy) : ''}</div></div>
+      <div class="row" style="flex-wrap:wrap;justify-content:flex-end"><button class="sm ghost" data-act="rrShow" data-id="${esc(c._id)}">View</button><button class="sm ghost" data-act="rrRev" data-id="${esc(c._id)}" data-st="ret">Return</button><button class="sm p" data-act="rrRev" data-id="${esc(c._id)}" data-st="ok">✓ Reviewed</button></div></div>`).join('') || '<p class="mut sm">No coordinator report for this shift yet.</p>'}
+    ${miss.length && co.length ? `<p class="sm warnt">Not reported yet: ${miss.map(l => esc(l[1])).join(', ')}</p>` : ''}
+    <div class="row" style="flex-wrap:wrap;margin-top:6px">${RR_LOC.map(([k, en]) => co.some(c => c.loc === k) ? '' : `<button class="sm ghost" data-act="rrNew" data-t="co" data-loc="${k}">+ ${esc(en)} coordinator</button>`).join('')}</div>
+    <h4 style="margin:14px 0 4px">Supervisor report</h4>
+    ${sup ? `<div class="ev"><div style="flex:1"><b>${esc(sup.name)}</b> ${esc(sup.prn || '')} · ${esc(rrLocName(sup.loc))}<div class="sm mut">staff ${esc(sup.f.nShift || '-')} · baggage reps ${esc(sup.f.nBag || '-')} · operators ${esc(sup.f.nOps || '-')} · labour ${esc(sup.f.nLab || '-')}${sup.f.hoTo ? ' · handed over to ' + esc(sup.f.hoTo) : ''}</div><div class="by">${esc(sup.by)} · ${esc(sup.at)}${sup.edBy ? ' · edited by ' + esc(sup.edBy) : ''}</div></div><button class="sm p" data-act="rrShow" data-id="${esc(sup._id)}">View / edit</button></div>`
+      : `<button class="sm p" data-act="rrNew" data-t="sup">Write the supervisor report</button>${co.some(c => !c.rev) ? ' <span class="sm mut">(review the coordinator reports too)</span>' : ''}`}
+  </div>`;
+}
+{ const _rv = VIEWS.ramp; VIEWS.ramp = () => { const h = _rv(); if (!isAdmin()) return h; const i = h.indexOf('<div class="card">'); return i < 0 ? h + rrCard() : h.slice(0, i) + rrCard() + h.slice(i); }; }
+document.addEventListener('click', ev => { const b = ev.target.closest('[data-act^="rr"]'); if (!b || !isAdmin()) return; const a = b.dataset.act;
+  if (a === 'rrNew') return rrForm(b.dataset.t, null, b.dataset.loc);
+  if (a === 'rrShow') return rrShow(b.dataset.id);
+  if (a === 'rrRev') { const r = rrAll().find(x => x._id === b.dataset.id); if (!r) return; const by = me() || SESSION.name;
+    if (b.dataset.st === 'ok') return Store.set('fsurvey/' + r._id, { ...(({ _id, ...x }) => x)(r), rev: { st: 'ok', by, at: nowStamp() } }).then(() => toast('Marked reviewed'));
+    return fDlg('Return to coordinator · ' + rrLocName(r.loc), [{ k: 'note', label: 'What must be corrected', req: 1, type: 'textarea', ph: 'e.g. carts count missing, write the delayed flights' }], async v => {
+      if (v.note.length < 5) throw new Error('Write a short note'); await Store.set('fsurvey/' + r._id, { ...(({ _id, ...x }) => x)(r), rev: { st: 'ret', by, at: nowStamp(), note: v.note } }); toast('Returned to the coordinator'); }, { ok: 'Return' }); }
+});
+/* ---------- FIC: "Prepare email" for aircraft repositions (Aircraft Parking Reposition Request) ----------
+   Builds the request table from this shift's repositions, copies it formatted (HTML) and opens Outlook on the web or the Outlook app.
+   Addresses are kept in settings/repomail {to, cc, subject} (typed once by an FIC supervisor). Each repo record gets mail {by, at} when sent. */
+const RM_NOTE = 'Dear Maintenance Team Please Inform us ASAP : [ When Your Team is Ready For Reposition & Aircraft is Fully Parked On The New Position ]';
+let rmSet; const rmS = () => rmSet || {};
+function rmWatch() { if (rmSet !== undefined) return; rmSet = null; Store.watchDoc('settings/repomail', d => { rmSet = d; }); }
+function rmHtml(o) {
+  const c = 'border:1px solid #999;padding:6px 8px;text-align:center;font:15px Calibri,Arial,sans-serif', th = c + ';background:#3b4a3a;color:#fff;font-weight:bold';
+  return `<table style="border-collapse:collapse;min-width:520px;background:#111;color:#fff">
+<tr><td colspan="4" style="${c};background:#9b0000;color:#fff;font-size:22px;font-weight:bold">Aircraft Parking Reposition Request</td></tr>
+<tr><td colspan="4" style="${c};text-align:left;font-weight:bold">Reposition Request Time : [ <span style="color:#ff5a4a">${esc(o.time)} z</span> ]</td></tr>
+<tr><td style="${th}">Registration</td><td style="${th}">From Parking</td><td style="${th}">To Parking</td><td style="${th}">Parking Time Availability</td></tr>
+${o.rows.map(r => `<tr><td style="${c}">${esc(r.reg)}</td><td style="${c}">${esc(r.from)}</td><td style="${c}">${esc(r.to)}</td><td style="${c};font-weight:bold">[ <span style="color:${/ASAP/i.test(r.av) ? '#ff5a4a' : '#fff'}">${esc(r.av)}</span> ]</td></tr>`).join('')}
+<tr><td colspan="4" style="${c};text-align:left"><b>Note :</b><br>${esc(o.note).replace(/\[([^\]]*)\]/g, '[ <span style="color:#ff5a4a">$1</span> ]')}</td></tr>
+${o.rem.length ? `<tr><td colspan="4" style="${c};text-align:left;background:#4a4530">(Remarks) :<ul style="margin:4px 0">${o.rem.map(x => `<li>${esc(x)}</li>`).join('')}</ul></td></tr>` : ''}
+<tr><td colspan="4" style="${c};background:#4a4530;text-align:right">Thanks for understanding &amp; Your Kind Usual Support</td></tr></table>`;
+}
+function rmText(o) {
+  return ['AIRCRAFT PARKING REPOSITION REQUEST', `Reposition request time: ${o.time}z`, '', 'REGISTRATION | FROM PARKING | TO PARKING | PARKING TIME AVAILABILITY',
+    ...o.rows.map(r => `${r.reg} | ${r.from} | ${r.to} | ${r.av}`), '', 'Note: ' + o.note, ...(o.rem.length ? ['', 'Remarks:', ...o.rem.map(x => '- ' + x)] : []), '', 'Thanks for understanding & your kind usual support'].join('\n');
+}
+async function rmCopy(html, text) {
+  try { if (navigator.clipboard && window.ClipboardItem) { await navigator.clipboard.write([new ClipboardItem({ 'text/html': new Blob([html], { type: 'text/html' }), 'text/plain': new Blob([text], { type: 'text/plain' }) })]); return true; } } catch (e) {}
+  try { await navigator.clipboard.writeText(text); } catch (e) {} return false;
+}
+function rmOpen(url) { const a = document.createElement('a'); a.href = url; a.target = '_blank'; a.rel = 'noopener'; document.body.appendChild(a); a.click(); a.remove(); }
+function rmDlg() {
+  rmWatch(); const rs = reposFor(S.shift); if (!rs.length) return toast('Add the reposition first, then prepare the email');
+  const st = rmS(), pick = rs.filter(r => !r.mail);
+  openDlg(`<h3 style="margin:0">✉ Reposition request email</h3><p class="sm mut" style="margin:2px 0 8px">Tick the aircraft to include. The formatted table is copied, then Outlook opens with the addresses and subject. In the message body press Ctrl+A then Ctrl+V (on a phone: long-press, Paste) to put the table in.</p>
+    <div class="scroll"><table class="stack"><thead><tr><th></th><th>Registration</th><th>From</th><th>To</th><th>Parking time availability</th></tr></thead><tbody>${rs.map((r, i) => `<tr><td><input type="checkbox" class="rmK" data-i="${i}" ${pick.includes(r) || !pick.length ? 'checked' : ''} aria-label="Include ${esc(r.reg || r.flt)}"></td>
+      <td><input class="rmR" data-i="${i}" value="${esc((r.reg || r.flt || '').toUpperCase())}" style="width:110px"></td><td>${esc(r.from)}</td><td><b>${esc(r.to)}</b></td>
+      <td><input class="rmA" data-i="${i}" value="${esc(r.avail || (i && rs[i - 1] && rs[i - 1].from === r.to ? 'AFTER ' + String(rs[i - 1].reg || rs[i - 1].flt || '').toUpperCase() : 'ASAP'))}" list="rmAL" style="width:150px"></td></tr>${r.mail ? `<tr><td></td><td colspan="4" class="sm mut">✉ already sent by ${esc(r.mail.by)} · ${esc(r.mail.at)}</td></tr>` : ''}`).join('')}</tbody></table></div>
+    <datalist id="rmAL"><option value="ASAP"><option value="NOW"><option value="AFTER ">${rs.map(r => `<option value="AFTER ${esc(String(r.reg || r.flt || '').toUpperCase())}">`).join('')}</datalist>
+    <div class="fg1"><div class="f"><label for="rmT">Request time (UTC)</label><input id="rmT" value="${utcNow()}" maxlength="4" inputmode="numeric"></div>
+    <div class="f"><label for="rmN">Note</label><textarea id="rmN" rows="2">${esc(st.note || RM_NOTE)}</textarea></div>
+    <div class="f"><label for="rmM">Remarks (one per line)</label><textarea id="rmM" rows="2" placeholder="e.g. S59 TO OPT XY425">${esc(rs.filter(r => r.note).map(r => r.note).join('\n'))}</textarea></div>
+    <div class="f"><label for="rmTo">To (separate addresses with ;)</label><textarea id="rmTo" rows="2" placeholder="Duty, maintenance, technical services…">${esc(st.to || '')}</textarea></div>
+    <div class="f"><label for="rmCc">Cc</label><input id="rmCc" value="${esc(st.cc || '')}"></div>
+    <div class="f"><label for="rmSj">Subject</label><input id="rmSj" value="${esc(st.subject || 'REPOSITION RQST')}"></div>
+    <div class="f"><label class="ck"><input type="checkbox" id="rmKeep" checked> Remember the addresses, subject and note for next time</label></div></div>
+    <details><summary class="sm">Preview</summary><div id="rmPv" style="overflow:auto;margin-top:6px"></div></details>
+    <div class="row dlgact" style="justify-content:flex-end;flex-wrap:wrap"><button type="button" class="ghost" id="dCancel">Close</button><button type="button" class="ghost" data-rm="copy">Copy only</button><button type="button" class="ghost" data-rm="app">Outlook app</button><button type="button" class="p" data-rm="web">Outlook website</button></div>`, async () => {});
+  const d = $('#dlg');
+  const read = () => { const rows = []; d.querySelectorAll('.rmK').forEach(k => { if (!k.checked) return; const i = +k.dataset.i, r = rs[i]; rows.push({ r, reg: d.querySelector(`.rmR[data-i="${i}"]`).value.trim().toUpperCase(), from: r.from, to: r.to, av: d.querySelector(`.rmA[data-i="${i}"]`).value.trim().toUpperCase() || 'ASAP' }); });
+    return { time: $('#rmT').value.replace(/\D/g, '').slice(0, 4), note: $('#rmN').value.trim(), rem: $('#rmM').value.split('\n').map(x => x.trim()).filter(Boolean), rows }; };
+  const pv = () => { $('#rmPv').innerHTML = rmHtml(read()); }; pv(); d.addEventListener('input', pv); d.addEventListener('change', pv);
+  d.querySelectorAll('[data-rm]').forEach(b => b.onclick = async () => {
+    const o = read(); if (!o.rows.length) return toast('Tick at least one aircraft'); if (o.rows.some(x => !x.reg)) return toast('Write the registration for every ticked aircraft');
+    const to = $('#rmTo').value.replace(/[\n,]+/g, ';').replace(/\s*;\s*/g, ';').replace(/^;|;$/g, ''), cc = $('#rmCc').value.replace(/[\n,]+/g, ';').replace(/\s*;\s*/g, ';').replace(/^;|;$/g, ''), sj = $('#rmSj').value.trim() || 'REPOSITION RQST';
+    const html = rmHtml(o), text = rmText(o), rich = await rmCopy(html, text), how = b.dataset.rm;
+    if ($('#rmKeep').checked) { try { await Store.set('settings/repomail', { to, cc, subject: sj, note: o.note, by: me() || SESSION.name, at: nowStamp() }); } catch (e) {} }
+    if (how === 'web') rmOpen(`https://outlook.office.com/mail/deeplink/compose?to=${encodeURIComponent(to)}&cc=${encodeURIComponent(cc)}&subject=${encodeURIComponent(sj)}&body=${encodeURIComponent(text)}`);
+    if (how === 'app') rmOpen(`mailto:${encodeURIComponent(to).replace(/%3B/gi, ';').replace(/%40/g, '@')}?${cc ? 'cc=' + encodeURIComponent(cc) + '&' : ''}subject=${encodeURIComponent(sj)}&body=${encodeURIComponent(text)}`);
+    if (how !== 'copy') { const by = me() || SESSION.name, at = nowStamp(); for (const x of o.rows) { const { _id, ...r } = x.r; try { await Store.set('repo/' + _id, { ...r, avail: x.av, mail: { by, at, time: o.time } }); } catch (e) {} } }
+    toast(rich ? (how === 'copy' ? 'Formatted table copied' : 'Table copied. In Outlook: Ctrl+A in the body, then Ctrl+V') : 'Text copied (this browser could not copy the formatted table)');
+  });
+}
+{ const _rb = repoBody; repoBody = function (sh) { const h = _rb(sh); return reposFor(sh).length ? h + `<div class="row" style="margin-top:8px"><button class="sm p" data-act="rmMail">✉ Prepare email</button></div>` : h; }; }
+document.addEventListener('click', ev => { const b = ev.target.closest('[data-act="rmMail"]'); if (b) rmDlg(); });
+Object.assign(AR, { '✉ Prepare email': '✉ تجهيز البريد', 'Outlook website': 'موقع Outlook', 'Outlook app': 'تطبيق Outlook', 'Copy only': 'نسخ فقط' });
 /* ---------- routing & boot ---------- */
 const route = () => { let h = location.hash.slice(1); h = ALIAS[h] || h; view = VIEWS[h] ? h : 'shift'; render(); };
 window.addEventListener('hashchange', route);
