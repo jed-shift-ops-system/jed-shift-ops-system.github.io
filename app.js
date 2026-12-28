@@ -29,6 +29,8 @@ const EXCL = new Set(); // filled from settings/private after sign-in
 const exclGroup = g => /(^|_)DM(_C)?$|LC_DM|_SUP_O$/i.test(g || '');
 const DEF_SET = { win: { A: [400, 1159], B: [1200, 1959], C: [2000, 359] }, to: { LC: '', FIC: '', ALL: '' } };
 
+/* A staff member can hold more than one position in a shift (no show / reduced manpower): stored as one text "SITA + RADIO" */
+function posList(v) { return String(v || '').split(' + ').map(x => x.trim()).filter(Boolean); }
 /* ---------- state ---------- */
 const S = { users: {}, usersLoaded: false, clog: [], issues: [], monthIss: [], kpiSet: null, prac: {}, lead: {},
   date: todayISO(), shift: 'A', func: 'LC', mode: 'connecting',
@@ -619,7 +621,7 @@ function staffStats(D, f) {
   const supName = new Set(staffOf(f).filter(isSup).map(s => s.name));
   D.alloc.filter(a => a.func === f).forEach(a => { const sk = a.date + a.shift;
     Object.entries(a.assign || {}).forEach(([k, as]) => { const fs = (a.fst || {})[k]; if (fs === 'CANX' || fs === 'XXLD' || fs === 'DIV' || fs === 'DONE' || k.startsWith('TASK')) return; const al = alOfKey(k); (as || []).forEach(x => { const r = row(x.id); r.shifts.add(sk); if (x.role === 'Shadow') { r.shadow++; return; } const fx = hoShare(a, k, D); r.flights++; r.pts += w(al) * fx; if (fx < 1) r.hoPart = (r.hoPart || 0) + 1; r.byAl[al] = (r.byAl[al] || 0) + 1; }); });
-    Object.entries(a.duty || {}).forEach(([id, d]) => { const r = row(id); r.shifts.add(sk); r.duty[d] = (r.duty[d] || 0) + 1; if (d === 'Supervisor' && !supName.has(r.name)) r.deleg++; });
+    Object.entries(a.duty || {}).forEach(([id, d0]) => posList(d0).forEach(d => { const r = row(id); r.shifts.add(sk); r.duty[d] = (r.duty[d] || 0) + 1; if (d === 'Supervisor' && !supName.has(r.name)) r.deleg++; }));
     if (a.sup) { const st = staffOf(f).find(s => s.name === a.sup); if (st) { const r = row(st.id); r.supShifts++; r.shifts.add(sk); if (!isSup(st)) r.deleg++; } } });
   D.issue.filter(i => (i.func || 'LC') === f).forEach(i => i.staff.forEach(id => { const r = row(id); r.iss[i.type] = (r.iss[i.type] || 0) + 1; r.issList.push(i); }));
   D.att.filter(a => a.func === f).forEach(a => { const r = row(a.staffId); r.att[a.status] = (r.att[a.status] || 0) + 1; });
@@ -987,7 +989,7 @@ function vShift() {
   B.team = staffOf(f).length ? `<div class="scroll"><table class="stack team"><thead><tr><th>Staff</th><th>Code</th><th>${f === 'LC' ? 'Flights' : 'Position'}</th><th>Attendance</th></tr></thead><tbody>${[...duty.map(d => ({ st: d.st, code: d.code })), ...extra.map(st => ({ st, code: 'EXT' }))].map(d => {
       const a = S.att.find(x => x.staffId === d.st.id && x.date === S.date), n = fl.filter(x => (al.assign[fKey(x)] || []).some(y => y.id === d.st.id)).length;
       return `<tr><td><b>${esc(sn(d.st.id))}</b> <span class="mut sm">${esc(d.st.name)}</span>${al.sup === d.st.name ? ' <span class="tag ok">Supervisor</span>' : ''}<span class="sm">${telLink(d.st.id)}</span>${f === 'LC' ? trnLine(d.st.id) : ''}</td><td><span class="tag">${esc(d.code)}</span></td>
-       <td>${f === 'LC' ? `${n}${(al.duty || {})[d.st.id] ? ' · ' + esc(al.duty[d.st.id]) : ''}` : `<select id="po-${esc(d.st.id)}" data-act="duty" data-id="${esc(d.st.id)}" aria-label="Position for ${esc(d.st.name)}" style="min-height:36px;font-size:14px;padding:4px 8px"><option value="">-</option>${FUNCS.FIC.duties.map(x => `<option ${(al.duty || {})[d.st.id] === x ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>`}</td>
+       <td>${f === 'LC' ? `${n}${(al.duty || {})[d.st.id] ? ' · ' + esc(al.duty[d.st.id]) : ''}` : `<select id="po-${esc(d.st.id)}" data-act="duty" data-id="${esc(d.st.id)}" aria-label="Position for ${esc(d.st.name)}" style="min-height:36px;font-size:14px;padding:4px 8px"><option value="">-</option>${FUNCS.FIC.duties.map(x => `<option ${posList((al.duty || {})[d.st.id])[0] === x ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select>${posMultiBtn(al, d.st)}`}</td>
        <td><select id="at-${esc(d.st.id)}" data-act="attSet" data-id="${esc(d.st.id)}" aria-label="Attendance for ${esc(d.st.name)}" class="${a ? (ABSENT.has(a.status) ? 'selbad' : 'selam') : ''}" style="min-height:36px;font-size:14px;padding:4px 8px"><option value="">Present</option>${ATT.map(x => `<option ${a && a.status === x ? 'selected' : ''}>${esc(x)}</option>`).join('')}</select></td></tr>`; }).join('') || '<tr><td colspan="4" class="mut">Nobody rostered on this shift.</td></tr>'}</tbody></table></div>
     <div class="row" style="margin-top:10px">${f === 'LC' ? `<a href="#flights"><button class="p">Allocate flights</button></a><span class="sm ${unalloc.length ? 'warnt' : 'mut'}">${fl.length ? (unalloc.length ? `${unalloc.length} of ${fl.length} flights not allocated` : `All ${fl.length} flights allocated`) : 'No DFS flights for this shift yet'}</span>` : `<span class="mut sm">Positions as on the FIC form: SITA, RADIO, FLYNAS and O.C.C.</span>`}
       <select id="supSel" data-act="sup" aria-label="Shift supervisor" style="width:auto;min-height:40px;margin-inline-start:auto"><option value="">Shift supervisor…</option>${[...duty.map(d => d.st), ...extra].map(st => `<option ${al.sup === st.name ? 'selected' : ''}>${esc(st.name)}</option>`).join('')}</select></div>
@@ -1200,7 +1202,7 @@ function ctxData() {
   c.flightsTotal = ((S.dfs && S.dfs.flights) || []).length;
   const side = (sh, f) => { const l = logOf(sh, f); return { events: l.events || [], notes: l.notes || '', pending: l.pending || '', takeover: l.takeover, handover: l.handover, equip: equipOf(sh, f).filter(e => l.equip || l.equipChk), equipChk: l.equipChk }; };
   c.shifts = SH_ORDER.map(sh => {
-    const alF = allocOf(sh, 'FIC'), pos = {}; Object.entries(alF.duty || {}).forEach(([id, du]) => (pos[du] = pos[du] || []).push(sn(id)));
+    const alF = allocOf(sh, 'FIC'), pos = {}; Object.entries(alF.duty || {}).forEach(([id, du]) => { const l = posList(du); l.forEach(p => (pos[p] = pos[p] || []).push(sn(id) + (l.length > 1 ? ' (+' + (l.length - 1) + ')' : ''))); });
     const x = { sh, name: SHN[sh], code: SHCODE[sh], lcSup: supTxt(sh, 'LC'), ficSup: supTxt(sh, 'FIC'), dm: dmOn(sh).map(d => d.st.name), pos, lc: side(sh, 'LC'), fic: side(sh, 'FIC'), rows: lcRows(sh) };
     x.has = x.rows.length || x.lc.events.length || x.fic.events.length || x.lc.notes || x.fic.notes || Object.keys(pos).length || x.lc.takeover || x.fic.takeover;
     return x; });
@@ -1510,7 +1512,7 @@ document.addEventListener('change', async ev => {
     setF(); if (v !== 'DLY') { const cur = ((S.dfs && S.dfs.flights) || []).find(x => fKey(x) === k); if (cur && cur.etd != null && !v) await dlySet(k, null, 0); } render(); return; }
   if (a === 'role') { const k = t.dataset.k, al = structuredClone(allocOf(S.shift)); const as = al.assign[k] || []; const last = as[as.length - 1];
     if (last && !last.role) { last.role = t.value; delete pendRole[k]; saveAlloc(al); toast(`${sn(last.id)} set as ${t.value || 'normal'}`); } else { if (t.value) pendRole[k] = t.value; else delete pendRole[k]; toast(t.value ? `Now pick the staff for ${t.value}` : 'Role cleared'); } t.blur(); render(); }
-  if (a === 'duty') { const al = structuredClone(allocOf(S.shift)); al.duty = al.duty || {}; if (t.value) al.duty[t.dataset.id] = t.value; else delete al.duty[t.dataset.id]; if (t.value === 'Supervisor') al.sup = (staffOf(S.func).find(s => s.id === t.dataset.id) || {}).name || al.sup; t.blur(); saveAlloc(al); render(); }
+  if (a === 'duty') { const al = structuredClone(allocOf(S.shift)); al.duty = al.duty || {}; const ex = S.func === 'FIC' ? posList(al.duty[t.dataset.id]).slice(1).filter(x => x !== t.value) : []; if (t.value) al.duty[t.dataset.id] = [t.value, ...ex].join(' + '); else delete al.duty[t.dataset.id]; if (!t.value || !ex.length) { if (al.multiWhy) delete al.multiWhy[t.dataset.id]; } if (t.value === 'Supervisor') al.sup = (staffOf(S.func).find(s => s.id === t.dataset.id) || {}).name || al.sup; t.blur(); saveAlloc(al); render(); }
   if (a === 'sup') { const al = structuredClone(allocOf(S.shift)); al.sup = t.value; t.blur(); saveAlloc(al); render(); }
   if (a === 'extra' && t.value) { const al = structuredClone(allocOf(S.shift)); al.extra = [...new Set([...(al.extra || []), t.value])]; t.blur(); saveAlloc(al); render(); toast('Added. Log the overtime in Overtime & attendance.'); }
   if (a === 'note' || a === 'text') { const al = structuredClone(allocOf(S.shift)); if (a === 'note') { al.note = al.note || {}; al.note[t.dataset.id] = t.value; } else al[t.dataset.f] = t.value; saveAlloc(al); }
@@ -2985,6 +2987,7 @@ async function docPdf(srcEl, file, title) {
     const cuts = new Set([H]);
     el.querySelectorAll('tr, p, .meta, .box, .al, li, img, table, div').forEach(n => { const r = n.getBoundingClientRect(); if (r.height) cuts.add(Math.round(r.bottom - top0)); });
     el.querySelectorAll('h1, h2, h3, h4, thead').forEach(n => { const r = n.getBoundingClientRect(); cuts.add(Math.round(r.top - top0) - 1); });
+    const forced = [...el.querySelectorAll('.pbreak')].map(n => Math.round(n.getBoundingClientRect().top - top0)).filter(v => v > 5 && v < H - 5).sort((a, b) => a - b);
     const safe = [...cuts].filter(y => y > 0 && y <= H).sort((a, b) => a - b);
     const mm = 10, pw = 210 - 2 * mm, ph = 297 - 2 * mm, pageH = Math.floor(W * ph / pw), sc = 2;
     const cv = await h2c(el, { scale: sc, backgroundColor: '#ffffff', useCORS: true, windowWidth: W, width: W, height: H });
@@ -2992,7 +2995,8 @@ async function docPdf(srcEl, file, title) {
     let y = 0, n = 0;
     while (y < H - 2) {
       let end = Math.min(H, y + pageH);
-      if (end < H) { const c = safe.filter(v => v > y + pageH * 0.45 && v <= y + pageH); if (c.length) end = c[c.length - 1]; }
+      { const fb = forced.find(v => v > y + 5 && v <= end); if (fb) end = fb; }
+      if (end < H && !forced.includes(end)) { const c = safe.filter(v => v > y + pageH * 0.45 && v <= y + pageH); if (c.length) end = c[c.length - 1]; }
       const sl = document.createElement('canvas'); sl.width = cv.width; sl.height = Math.ceil((end - y) * sc);
       const g = sl.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, sl.width, sl.height); g.drawImage(cv, 0, Math.floor(y * sc), cv.width, sl.height, 0, 0, sl.width, sl.height);
       if (n++) pdf.addPage();
@@ -3902,6 +3906,268 @@ function rmDlg() {
 { const _rb = repoBody; repoBody = function (sh) { const h = _rb(sh); return reposFor(sh).length ? h + `<div class="row" style="margin-top:8px"><button class="sm p" data-act="rmMail">✉ Prepare email</button></div>` : h; }; }
 document.addEventListener('click', ev => { const b = ev.target.closest('[data-act="rmMail"]'); if (b) rmDlg(); });
 Object.assign(AR, { '✉ Prepare email': '✉ تجهيز البريد', 'Outlook website': 'موقع Outlook', 'Outlook app': 'تطبيق Outlook', 'Copy only': 'نسخ فقط' });
+/* ---------- Basement supervisor shift reports (draft, admin-only tab #basement) ----------
+   Built from the Microsoft Forms "Supervisor Shift Report" export (26DEC). One report per supervisor, location (e.g. T4, A12) and shift.
+   fsurvey/{id} { kind:'bsmtrep', date, month, shift, loc, name, prn, f:{...}, by, at, edBy, edAt, hist[], src:'forms', formId } */
+const BS_LOC = ['T4', 'A12'];
+/* [key, English, Arabic, type, placeholder] ; type: t text, a textarea, n number, h time, yn yes/no, s heading */
+const BS_F = [
+  ['_1', 'Staff and equipment on duty', 'الموظفون والمعدات', 's'],
+  ['nCo', 'Coordinators on duty', 'عدد المنسقين', 'n'], ['nFore', 'Foremen on duty', 'عدد رؤساء العمال', 'n'], ['nDrv', 'Drivers on duty', 'عدد السائقين', 'n'],
+  ['nPort', 'Porters on duty', 'عدد العمال', 'n'], ['nTrac', 'Baggage tractors in service', 'عدد جرارات الأمتعة في الخدمة', 'n'],
+  ['noShow', 'No-show staff (PRNs)', 'الغياب (الأرقام الوظيفية)', 'a', 'e.g. 15043780 15047441, or Nil'],
+  ['_2', 'Notes', 'الملاحظات', 's'],
+  ['dlyFlt', 'Delayed flights', 'الرحلات المتأخرة', 'a'], ['safety', 'Safety remarks', 'ملاحظات السلامة', 'a'], ['general', 'General remarks', 'ملاحظات عامة', 'a'],
+  ['opsReq', 'Operational requirements', 'المتطلبات التشغيلية', 'a'], ['incident', 'Incident report and action taken', 'الحوادث والإجراء المتخذ', 'a'],
+  ['_3', 'Checks', 'التحقق', 's'],
+  ['qSafety', 'Safety procedures checked and told to all employees?', 'هل تم التحقق من إجراءات السلامة وإبلاغ جميع الموظفين؟', 'yn'],
+  ['qAirline', 'Airline representative contacted for any issue?', 'هل تم التواصل مع ممثل شركة الطيران لأي مشكلة؟', 'yn'],
+  ['photos', 'Attachments (photo links)', 'المرفقات (روابط الصور)', 'a', 'Paste links, one per line'],
+  ['_4', 'Shift handover', 'تسليم النوبة', 's'],
+  ['car', 'Vehicle number', 'رقم السيارة', 't', 'e.g. 067'], ['carOut', 'Vehicle handover time (LT)', 'وقت تسليم السيارة', 't', 'e.g. 15:00'],
+  ['hoTo', 'Shift handed over to supervisor', 'تم تسليم النوبة للمشرف', 't'], ['remarks', 'Remarks', 'ملاحظات', 'a']];
+let bsList = null;
+const bsAll = () => (bsList || []).filter(r => r.kind === 'bsmtrep');
+const bsOf = (date = S.date, shift = S.shift) => bsAll().filter(r => r.date === date && r.shift === shift);
+const bsNum = ['nCo', 'nFore', 'nDrv', 'nPort', 'nTrac'];
+function bsWatch() { if (bsList) return; bsList = []; Store.watchQuery('fsurvey', 'kind', 'bsmtrep', d => { bsList = d; if (view === 'basement') render(); }); }
+const bsId = (date, shift, loc, prn) => `bs-${date}-${shift}-${String(loc || 'X').replace(/[^\w]/g, '')}-${String(prn || 'X').replace(/\D/g, '') || 'X'}`;
+function bsForm(r) {
+  const f = (r && r.f) || {};
+  const inp = x => { const id = 'bs-' + x[0], v = f[x[0]] == null ? '' : f[x[0]], ph = x[4] ? `placeholder="${esc(x[4])}"` : '';
+    if (x[3] === 'a') return `<textarea id="${id}" rows="2" ${ph}>${esc(v)}</textarea>`;
+    if (x[3] === 'yn') return `<select id="${id}">${RR_YN.map(([k, t]) => `<option value="${k}" ${v === k ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
+    return `<input id="${id}" ${x[3] === 'n' ? 'inputmode="numeric"' : ''} ${ph} value="${esc(v)}">`; };
+  const locs = [...new Set([...BS_LOC, ...bsAll().map(x => x.loc).filter(Boolean)])];
+  openDlg(`<h3 style="margin:0">Basement supervisor shift report · تقرير مشرف النوبة</h3>
+    <p class="sm mut" style="margin:2px 0 8px">${esc(fmtD(r ? r.date : S.date))} · shift ${esc(r ? r.shift : S.shift)}${r ? ` · saved by ${esc(r.by)} ${esc(r.at)}` : ''}</p>
+    <div class="fg"><div class="f"><label for="bs-loc">Location · الموقع</label><input id="bs-loc" list="bsLocL" required value="${esc(r ? r.loc : '')}" placeholder="e.g. T4"><datalist id="bsLocL">${locs.map(l => `<option value="${esc(l)}">`).join('')}</datalist></div>
+    <div class="f"><label for="bs-name">Supervisor name · اسم المشرف</label><input id="bs-name" required value="${esc(r ? r.name : '')}"></div>
+    <div class="f"><label for="bs-prn">PRN · الرقم الوظيفي</label><input id="bs-prn" inputmode="numeric" value="${esc(r ? r.prn : '')}"></div></div>
+    ${BS_F.map(x => x[3] === 's' ? `<h4 style="margin:12px 0 4px">${esc(rrLbl(x))}</h4>` : `<div class="f"><label for="bs-${x[0]}">${esc(rrLbl(x))}</label>${inp(x)}</div>`).join('')}
+    <div class="row dlgact" style="justify-content:flex-end"><button type="button" class="ghost" id="dCancel">Cancel</button><button class="p">Save report</button></div>`, async () => {
+    const name = $('#bs-name').value.trim(), loc = $('#bs-loc').value.trim().toUpperCase(), prn = $('#bs-prn').value.trim();
+    if (!loc) throw new Error('Write the location'); if (!name) throw new Error('Write the name');
+    const v = {}; BS_F.filter(x => x[3] !== 's').forEach(x => { v[x[0]] = $('#bs-' + x[0]).value.trim(); });
+    for (const k of bsNum) if (v[k] && !/^\d+$/.test(v[k])) throw new Error('Numbers only: ' + BS_F.find(x => x[0] === k)[1]);
+    const by = me() || SESSION.name, date = r ? r.date : S.date, shift = r ? r.shift : S.shift, id = r ? r._id : bsId(date, shift, loc, prn);
+    if (!r && bsAll().some(x => x._id === id)) throw new Error('This supervisor already has a report for ' + loc + ' this shift: open it and edit');
+    const base = r ? (({ _id, ...x }) => x)(r) : { kind: 'bsmtrep', date, month: date.slice(0, 7), shift, by, at: nowStamp() };
+    const rec = { ...base, loc, name, prn, f: v };
+    if (r) { rec.hist = [...(r.hist || []), { f: r.f, name: r.name, loc: r.loc, by: r.edBy || r.by, at: r.edAt || r.at }]; rec.edBy = by; rec.edAt = nowStamp(); }
+    await Store.set('fsurvey/' + id, rec); toast('Report saved');
+  });
+}
+const bsLinks = s => String(s || '').split(/[\s;]+/).filter(u => /^https:\/\//i.test(u));
+function bsPaper(r) {
+  const f = r.f || {};
+  const rows = BS_F.map(x => x[3] === 's' ? `<tr><th colspan="2" style="background:#e8eef5">${esc(rrLbl(x))}</th></tr>` : !f[x[0]] ? '' :
+    `<tr><td style="width:45%">${esc(x[1])}<br><span dir="rtl" style="color:#555">${esc(x[2])}</span></td><td>${x[0] === 'photos' ? bsLinks(f.photos).map((u, i) => `<a href="${esc(u)}" target="_blank" rel="noopener">Photo ${i + 1}</a>`).join(' · ') : esc(rrVal(x, f[x[0]])).replace(/\n/g, '<br>')}</td></tr>`).join('');
+  return `<div class="doc"><h2 style="margin:0 0 4px">Basement supervisor shift report · تقرير مشرف النوبة</h2>
+    <p class="meta">Date ${esc(r.date)} · Shift ${esc(r.shift)} · ${esc(r.loc)} · ${esc(r.name)} ${esc(r.prn || '')}</p><table class="tbl">${rows}</table>
+    <p class="sm" style="color:#666">${r.src === 'forms' ? 'Imported from Microsoft Forms' + (r.formId ? ' (no. ' + esc(r.formId) + ')' : '') + ' · ' : ''}Entered by ${esc(r.by)} · ${esc(r.at)}${r.edBy ? ` · edited by ${esc(r.edBy)} ${esc(r.edAt)}` : ''}</p></div>`;
+}
+function bsText(r) { const f = r.f || {};
+  return [`BASEMENT SUPERVISOR SHIFT REPORT · Date ${r.date} · Shift ${r.shift} · ${r.loc} · ${r.name} ${r.prn || ''}`, ...BS_F.map(x => x[3] === 's' ? `\n== ${x[1]} / ${x[2]}` : f[x[0]] ? `${x[1]} / ${x[2]}: ${rrVal(x, f[x[0]])}` : '').filter(Boolean)].join('\n'); }
+function bsShow(id) { const r = bsAll().find(x => x._id === id); if (!r) return;
+  openDlg(`<div class="paper" style="max-height:60vh;overflow:auto">${bsPaper(r)}</div><div class="row dlgact" style="justify-content:flex-end;flex-wrap:wrap"><button type="button" class="ghost" id="dCancel">Close</button><button type="button" class="ghost" id="bsCopy">Copy text</button><button type="button" class="ghost" id="bsPdf">Download PDF</button><button type="button" class="p" id="bsEd">Edit</button></div>`, async () => {});
+  $('#bsCopy').onclick = () => copy(bsText(r));
+  $('#bsPdf').onclick = async () => { const el = document.createElement('div'); el.innerHTML = bsPaper(r); const fn = `Basement_${r.loc}_${r.date}_${r.shift}`; toast('Making the PDF…'); try { save(fn + '.pdf', await docPdf(el.firstChild, fn, fn.replace(/_/g, ' '))); } catch (e) { toast('PDF failed: ' + (e.message || e)); } };
+  $('#bsEd').onclick = () => { $('#dlg').close(); setTimeout(() => bsForm(r), 50); }; }
+/* Microsoft Forms export: header text -> field key */
+const BS_MAP = [[/^date$/i, 'date'], [/^shift$/i, 'shift'], [/^location/i, 'loc'], [/^name:/i, 'name'], [/^prn/i, 'prn'], [/^id$/i, 'formId'], [/^email$/i, 'email'],
+  [/coordinator on duty/i, 'nCo'], [/foreman on duty/i, 'nFore'], [/driver on duty/i, 'nDrv'], [/porter on duty/i, 'nPort'], [/tractor in service/i, 'nTrac'], [/no-?show/i, 'noShow'],
+  [/delay flight/i, 'dlyFlt'], [/safety information/i, 'safety'], [/general remarks/i, 'general'], [/operation requirement/i, 'opsReq'], [/incident/i, 'incident'],
+  [/car number/i, 'car'], [/safety procedure checked/i, 'qSafety'], [/airline representative/i, 'qAirline'], [/attachments/i, 'photos'], [/handover shift to/i, 'hoTo'], [/car handover time/i, 'carOut'], [/^remarks/i, 'remarks']];
+const bsD = v => { if (v instanceof Date) return `${v.getFullYear()}-${String(v.getMonth() + 1).padStart(2, '0')}-${String(v.getDate()).padStart(2, '0')}`;
+  const s = String(v || '').trim(), m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/); if (m) return `${m[3]}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}`; return isDate(s.slice(0, 10)) ? s.slice(0, 10) : ''; };
+async function bsImport(file) {
+  await loadXLSX(); const wb = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: true }), ws = wb.Sheets[wb.SheetNames[0]];
+  const rows = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: '' }); if (rows.length < 2) throw new Error('No rows in the file');
+  const col = {}; rows[0].forEach((h, i) => { const m = BS_MAP.find(([rx]) => rx.test(String(h).trim())); if (m && col[m[1]] == null) col[m[1]] = i; });
+  if (col.date == null || col.shift == null || col.loc == null) throw new Error('This does not look like the Forms Supervisor Shift Report export (Date, Shift, Location columns missing)');
+  const by = me() || SESSION.name; let n = 0, skip = 0;
+  for (const row of rows.slice(1)) {
+    const g = k => col[k] == null ? '' : row[col[k]], date = bsD(g('date')), shift = String(g('shift')).trim().toUpperCase().slice(0, 1), loc = String(g('loc')).trim().toUpperCase();
+    if (!date || !'ABC'.includes(shift) || !shift || !loc) { skip++; continue; }
+    const prn = String(g('prn') || String(g('email')).split('@')[0]).replace(/\D/g, ''), f = {};
+    BS_F.filter(x => x[3] !== 's').forEach(x => { let v = g(x[0]); v = v instanceof Date ? `${String(v.getHours()).padStart(2, '0')}:${String(v.getMinutes()).padStart(2, '0')}` : String(v == null ? '' : v).trim();
+      if (x[3] === 'yn') v = /^(yes|نعم)/i.test(v) ? 'yes' : /^(no|لا)/i.test(v) ? 'no' : v ? 'na' : ''; f[x[0]] = v; });
+    const id = bsId(date, shift, loc, prn), old = bsAll().find(x => x._id === id);
+    if (old && old.src !== 'forms') { skip++; continue; } /* never overwrite a report typed in the app */
+    await Store.set('fsurvey/' + id, { kind: 'bsmtrep', date, month: date.slice(0, 7), shift, loc, name: String(g('name')).trim(), prn, f, src: 'forms', formId: String(g('formId') || ''), by, at: nowStamp() }); n++;
+  }
+  toast(`Imported ${n} report${n === 1 ? '' : 's'}${skip ? ` · ${skip} skipped` : ''}`);
+}
+function bsCard() {
+  bsWatch(); const rs = bsOf(), day = bsAll().filter(r => r.date === S.date), sum = k => day.reduce((a, r) => a + (+(r.f || {})[k] || 0), 0);
+  const yn = v => v === 'yes' ? '<span class="tag ok">yes</span>' : v === 'no' ? '<span class="tag am">no</span>' : '';
+  return `<div class="card"><h2>0 · Supervisor shift reports <small>draft · ${esc(fmtD(S.date))} · shift ${esc(S.shift)}</small></h2>
+    <p class="sm">One report per supervisor and location (e.g. T4, A12) each shift, same questions as the Microsoft Forms report. Pick the date and shift at the top. Hidden: only admins see this page for now.</p>
+    ${rs.map(r => `<div class="ev"><div style="flex:1"><b>${esc(r.loc)}</b> · ${esc(r.name)} ${esc(r.prn || '')}${r.src === 'forms' ? ' <span class="tag">from Forms</span>' : ''}
+      <div class="sm mut">coordinators ${esc(r.f.nCo || '-')} · foremen ${esc(r.f.nFore || '-')} · drivers ${esc(r.f.nDrv || '-')} · porters ${esc(r.f.nPort || '-')} · tractors ${esc(r.f.nTrac || '-')} · safety told ${yn(r.f.qSafety)} · airline contacted ${yn(r.f.qAirline)}</div>
+      ${r.f.incident && !/^(nil|no|none|لايوجد|لا يوجد|-)/i.test(r.f.incident) ? `<div class="sm warnt">Incident: ${esc(String(r.f.incident).slice(0, 120))}</div>` : ''}
+      <div class="by">${esc(r.by)} · ${esc(r.at)}${r.edBy ? ' · edited by ' + esc(r.edBy) : ''}</div></div><button class="sm p" data-act="bsShow" data-id="${esc(r._id)}">View / edit</button></div>`).join('') || '<p class="mut sm">No report for this shift yet.</p>'}
+    <div class="row" style="flex-wrap:wrap;margin-top:6px"><button class="sm p" data-act="bsNew">+ Write a report</button>
+      <button class="sm ghost" data-act="bsImp">⬆ Import Forms Excel</button><input type="file" id="bsFile" accept=".xlsx,.xls,.csv" hidden></div>
+    ${day.length ? `<h4 style="margin:14px 0 4px">Whole day ${esc(fmtD(S.date))} (${day.length} report${day.length === 1 ? '' : 's'})</h4>
+    <div class="scroll"><table class="stack"><thead><tr><th>Shift</th><th>Location</th><th>Supervisor</th><th>Coord.</th><th>Foremen</th><th>Drivers</th><th>Porters</th><th>Tractors</th><th>Car</th></tr></thead><tbody>
+    ${day.sort((a, b) => (a.shift + a.loc).localeCompare(b.shift + b.loc)).map(r => `<tr><td>${esc(r.shift)}</td><td>${esc(r.loc)}</td><td>${esc(r.name)}</td>${bsNum.map(k => `<td>${esc(r.f[k] || '')}</td>`).join('')}<td>${esc(r.f.car || '')}</td></tr>`).join('')}
+    <tr><td colspan="3"><b>Total</b></td>${bsNum.map(k => `<td><b>${sum(k)}</b></td>`).join('')}<td></td></tr></tbody></table></div>` : ''}
+  </div>`;
+}
+{ const _bv = VIEWS.basement; VIEWS.basement = () => { const h = _bv(); if (!isAdmin()) return h; const i = h.indexOf('<div class="card">'); return i < 0 ? h + bsCard() : h.slice(0, i) + bsCard() + h.slice(i); }; }
+document.addEventListener('click', ev => { const b = ev.target.closest('[data-act^="bs"]'); if (!b || !isAdmin()) return;
+  if (b.dataset.act === 'bsNew') return bsForm(null);
+  if (b.dataset.act === 'bsImp') { const i = $('#bsFile'); if (i) i.click(); return; }
+  if (b.dataset.act === 'bsShow') return bsShow(b.dataset.id); });
+document.addEventListener('change', ev => { if (ev.target.id !== 'bsFile' || !isAdmin()) return; const fl = ev.target.files[0]; ev.target.value = ''; if (fl) bsImport(fl).catch(e => toast('Import failed: ' + (e.message || e))); });
+/* ---------- Phones: language button always visible in the top bar (the date/shift pickers fold away on phones) ---------- */
+(() => {
+  const top = document.querySelector('header .top'), b0 = $('#langBtn'); if (!top || !b0 || $('#langTop')) return;
+  const b = document.createElement('button'); b.type = 'button'; b.id = 'langTop'; b.className = 'langb';
+  b.textContent = LANG === 'ar' ? 'English' : 'عربي'; b.setAttribute('aria-label', 'Language / اللغة');
+  b.title = 'Language / اللغة'; b.onclick = () => langSwitch();
+  const st = document.createElement('style');
+  st.textContent = '#langTop{display:none}@media(max-width:760px){#langTop{display:inline-flex;align-items:center;gap:4px;margin-inline-start:auto;min-height:44px;font-weight:600;background:#ffffff26}#langTop+#ctxChip,#langTop~#ctxChip{margin-inline-start:6px}header .ctx #langBtn{display:none}}';
+  document.head.appendChild(st);
+  const nm = top.querySelector('.nm'); (nm || top.firstChild).after(b);
+})();
+/* ---------- Ramp and Basement: guided shift page like LC My shift (draft, admin only) ----------
+   Steps (LC steps 1-4 and 6-8): take over + briefing, team and location supervisors, delays, shift events, shift audit, devices and vehicles, hand over.
+   Rosters and device lists are added by each unit later (monthly). Overtime/attendance is not part of this page.
+   fsurvey/ul-{unit}-{date}-{shift} { kind:'unitlog', unit:'RAMP'|'BSMT', date, month, shift, takeover, brief, sups[{loc,name,prn,mob}], events[{t,by,at,edBy,edAt}],
+     dly[{flt,mins,reason,by,at}], audits[{name,prn,where,items{k:{r,n}},note,by,at}], equip[{item,loc,status,note}], equipChk, notes, pending, handover{done,by,at}, hoAck{by,at} } */
+const UL_NAME = { RAMP: 'Ramp', BSMT: 'Basement' }, UL_VIEW = { RAMP: 'ramp', BSMT: 'basement' };
+const UL_LOCS = { RAMP: () => RR_LOC.map(l => l[1]), BSMT: () => BS_LOC };
+const UL_EQ = ['OK', 'Faulty', 'Missing', 'Not in use'];
+const UL_AUD = {
+  RAMP: ['PPE worn (vest, shoes, ear protection)', 'Chocks and cones placed before work starts', 'GSE checked before use, safe driving and speed on the apron', 'FOD check of the stand done', 'Loading as per LIR / ULD positions', 'Holds secured (nets, locks) and bags restrained', 'Team briefed on the flight and special loads', 'LIR signed and handed over on time'],
+  BSMT: ['PPE worn (vest, shoes, gloves)', 'Belts and conveyors operated safely', 'Bags sorted to the correct flight / belt', 'Containers and carts tagged and secured', 'Walkways and emergency exits clear', 'Tractors and dollies checked before use', 'Bag counts and missing bags followed up', 'Team briefed on safe lifting and the flights']};
+const ulDocs = {};
+const ulId = (u, d, s) => `ul-${u}-${d}-${s}`;
+function ulGet(u, d, s) { const id = ulId(u, d, s); if (!(id in ulDocs)) { ulDocs[id] = null; Store.watchDoc('fsurvey/' + id, x => { ulDocs[id] = x || {}; if (view === 'ramp' || view === 'basement') render(); }); } return ulDocs[id] || {}; }
+const ulBase = (u, d = S.date, s = S.shift) => ({ kind: 'unitlog', unit: u, date: d, month: d.slice(0, 7), shift: s });
+async function ulSave(u, patch) { const cur = ulGet(u, S.date, S.shift), { _id, ...rest } = cur; await Store.set('fsurvey/' + ulId(u, S.date, S.shift), { ...ulBase(u), ...rest, ...patch }); }
+const ulWho = () => ({ by: me() || SESSION.name, at: nowStamp() });
+const ulPrev = u => { const [pd, ps] = prevOf(S.date, S.shift); return { L: ulGet(u, pd, ps), pd, ps }; };
+function ulEquip(u, L, P) { if (L.equip) return L.equip; return (P.equip || []).map(e => ({ ...e, carried: 1 })); }
+function ulPage(u) {
+  const sh = S.shift, L = ulGet(u, S.date, sh), { L: P, pd, ps } = ulPrev(u), oth = u === 'RAMP' ? 'BSMT' : 'RAMP', O = ulGet(oth, S.date, sh);
+  const eq = ulEquip(u, L, P), sups = L.sups || [], dl = delaysFor(sh), udl = L.dly || [];
+  const steps = [
+    ['take', 'Take over and staff briefing', !!(L.takeover && L.brief && (!P.handover || L.hoAck))],
+    ['team', 'Team and location supervisors', sups.length > 0],
+    ['dly', 'Delays', true],
+    ['ev', 'Shift events', (L.events || []).length > 0],
+    ['aud', 'Shift audit', (L.audits || []).length > 0],
+    ['eq', 'Devices and vehicles', !!L.equipChk],
+    ['ho', 'Hand over', !!(L.handover && L.handover.done)]];
+  const req = steps.filter(s => s[2] !== null), done = req.filter(s => s[2]).length, prevLbl = `${SHN[ps]} ${ps}${pd !== S.date ? ' (' + dLabel(pd) + ')' : ''}`;
+  const B = {};
+  B.take = `${P.handover ? `<div class="hand"><div><b>Handover notes</b><p>${esc(P.notes || '-').replace(/\n/g, '<br>')}</p></div><div><b>Pending for this shift</b><p>${esc(P.pending || '-').replace(/\n/g, '<br>')}</p></div></div>
+      <p class="mut sm">Handed over by ${stamp(P.handover)}${(P.equip || []).filter(e => e.status && e.status !== 'OK').length ? ' · Not OK: ' + esc(P.equip.filter(e => e.status && e.status !== 'OK').map(e => e.item + ' ' + e.status).join(', ')) : ''}</p>
+      ${L.hoAck ? `<p class="okline">✓ Handover notes read · ${stamp(L.hoAck)}</p>` : `<button class="sm ghost" data-act="ulDo" data-u="${u}" data-k="hoAck">I have read the handover notes</button>`}`
+    : `<p class="mut">Nothing was handed over from ${esc(prevLbl)}.</p>`}
+    <div class="row" style="margin-top:8px;flex-wrap:wrap">${L.takeover ? `<span class="okline">✓ Taken over by ${stamp(L.takeover)}</span> <button class="sm linkb" data-act="ulUndo" data-u="${u}" data-k="takeover">undo</button>` : `<button class="p" data-act="ulDo" data-u="${u}" data-k="takeover">I have taken over the shift</button>`}
+    ${L.takeover ? (L.brief ? `<span class="okline">✓ Shift briefing given · ${stamp(L.brief)}</span> <button class="sm linkb" data-act="ulUndo" data-u="${u}" data-k="brief">undo</button>` : `<button class="p" data-act="ulDo" data-u="${u}" data-k="brief">Shift briefing given to staff</button><span class="sm mut">Safety, today's flights and changes, staffing.</span>`) : ''}</div>`;
+  B.team = `${sups.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Location</th><th>Supervisor</th><th>PRN</th><th>Mobile</th><th></th></tr></thead><tbody>${sups.map((s, i) => `<tr><td><b>${esc(s.loc)}</b>${s.why ? `<div class="sm mut">${esc(s.why)}</div>` : ''}</td><td>${esc(s.name)}</td><td>${esc(s.prn || '')}</td><td>${s.mob ? `<a class="tel" href="tel:${esc(s.mob.replace(/[^+\d]/g, ''))}">☎ ${esc(s.mob)}</a>` : ''}</td><td><button class="sm ghost" data-act="ulSup" data-u="${u}" data-i="${i}" aria-label="Edit">✎</button><button class="sm ghost" data-act="ulSupDel" data-u="${u}" data-i="${i}" aria-label="Remove">×</button></td></tr>`).join('')}</tbody></table></div>` : '<p class="mut">Add the supervisor of each location on this shift. One supervisor can cover more than one location (no show / reduced manpower).</p>'}
+    <div class="row" style="margin-top:8px;flex-wrap:wrap"><button class="sm p" data-act="ulSup" data-u="${u}">+ Location supervisor</button>${!sups.length && (P.sups || []).length ? `<button class="sm ghost" data-act="ulSupCopy" data-u="${u}">Copy from ${esc(prevLbl)}</button>` : ''}<span class="sm mut">The ${esc(UL_NAME[u])} roster will be added here monthly by the unit.</span></div>`;
+  B.dly = `${dl.length ? `<h3 class="eqg">Delays logged by LC and FIC this shift</h3><div class="scroll"><table class="stack"><thead><tr><th>Flight</th><th>LC part</th><th>FIC part</th></tr></thead><tbody>${dl.map(d => `<tr><td><b>${esc(d.flt)}</b></td><td class="sm">${d.lc ? esc(partTxt(d, 'lc')) : '-'}</td><td class="sm">${d.fic ? esc(partTxt(d, 'fic')) : '-'}</td></tr>`).join('')}</tbody></table></div>` : '<p class="mut sm">No delays logged by LC or FIC for this shift.</p>'}
+    <h3 class="eqg">${esc(UL_NAME[u])} delays and reasons <small class="mut">${udl.length}</small></h3>
+    ${udl.map((d, i) => `<div class="ev"><div><b>${esc(d.flt)}</b>${d.mins ? ' · ' + esc(d.mins) + ' min' : ''} · ${esc(d.reason)}<div class="by">✎ ${stamp(d)}</div></div><button class="sm ghost" data-act="ulDlyDel" data-u="${u}" data-i="${i}" aria-label="Delete">×</button></div>`).join('') || '<p class="mut sm">None. Add one only when the delay was on the ' + esc(UL_NAME[u].toLowerCase()) + ' side or you have more information.</p>'}`;
+  B.ev = (L.events || []).map((e, i) => `<div class="ev"><div>${esc(e.t).replace(/\n/g, '<br>')}<div class="by">✎ ${stamp(e)}${e.edBy ? ' · edited by ' + esc(e.edBy) : ''}</div></div><button class="sm ghost" data-act="ulEv" data-u="${u}" data-i="${i}" aria-label="Edit">✎</button><button class="sm ghost" data-act="ulEvDel" data-u="${u}" data-i="${i}" aria-label="Delete">×</button></div>`).join('') || '<p class="mut">No events yet. Add what happened on the shift (equipment, staffing, airline, safety). Add "All ops normal" if nothing happened.</p>';
+  B.eq = `${eq.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Item</th><th>Location</th><th>Status</th><th>Note</th><th></th></tr></thead><tbody>${eq.map((e, i) => `<tr><td><b>${esc(e.item)}</b></td><td>${esc(e.loc || '')}</td>
+      <td><select data-act="ulEqSt" data-u="${u}" data-i="${i}" aria-label="Status of ${esc(e.item)}" class="${e.status && e.status !== 'OK' ? 'selbad' : ''}" style="min-height:36px">${UL_EQ.map(x => `<option ${(e.status || 'OK') === x ? 'selected' : ''}>${x}</option>`).join('')}</select></td><td class="sm">${esc(e.note || '')}</td>
+      <td><button class="sm ghost" data-act="ulEqEd" data-u="${u}" data-i="${i}" aria-label="Edit">✎</button><button class="sm ghost" data-act="ulEqDel" data-u="${u}" data-i="${i}" aria-label="Remove">×</button></td></tr>`).join('')}</tbody></table></div>
+      ${eq.some(e => e.carried) ? '<p class="mut sm">Carried over from the last shift with the same status. Change only what is faulty, then confirm.</p>' : ''}` : '<p class="mut">No devices or vehicles yet. The unit adds its list once (radios, cars, tractors…); it then carries from shift to shift.</p>'}
+    <div class="row" style="margin-top:8px;flex-wrap:wrap"><button class="sm ghost" data-act="ulEqEd" data-u="${u}">+ Add item</button>${L.equipChk ? `<span class="okline">✓ Checked by ${stamp(L.equipChk)}</span>` : `<button class="p" data-act="ulDo" data-u="${u}" data-k="equipChk" ${eq.length ? '' : 'disabled'}>Confirm devices and vehicles checked</button>`}</div>`;
+  const [nd, ns] = nextOf(S.date, sh);
+  B.ho = `<div class="grid g2" style="margin:0"><div class="f"><label for="ulN">Handover notes for ${esc(SHN[ns])} ${esc(ns)}</label><textarea id="ulN" data-act="ulTxt" data-u="${u}" data-f="notes" placeholder="Equipment faults, staffing, open issues">${esc(L.notes || '')}</textarea></div>
+    <div class="f"><label for="ulP">Pending items</label><textarea id="ulP" data-act="ulTxt" data-u="${u}" data-f="pending" placeholder="What the next shift must follow up">${esc(L.pending || '')}</textarea></div></div>
+    ${L.handover && L.handover.done ? `<div class="row"><span class="okline">✓ Handed over by ${stamp(L.handover)}</span><button class="sm ghost" data-act="ulUndo" data-u="${u}" data-k="handover">Undo</button></div>` : `<button class="p" data-act="ulHo" data-u="${u}">Shift checked and handed over</button>`}`;
+  B.aud = (L.audits || []).map((a, i) => `<p class="okline">✓ ${esc(a.name)} ${esc(a.prn || '')} at ${esc(a.where)} · ${Object.values(a.items || {}).filter(x => x.r === 'Finding').length} finding(s) · by ${esc(a.by)} <button class="sm linkb" data-act="ulAud" data-u="${u}" data-i="${i}">✎ Edit</button></p>`).join('') || `<p class="mut">One audit per shift: pick one staff member and watch one flight or location against the checklist.</p>`;
+  const tools = { aud: `<button class="sm p" data-act="ulAud" data-u="${u}">Start audit</button>`, dly: `<button class="sm p" data-act="ulDly" data-u="${u}">Add delay</button>`, ev: `<button class="sm p" data-act="ulEv" data-u="${u}">Add event</button>` };
+  const supL = x => (x.sups || []).map(s => `${s.name} (${s.loc})`).join(' / ');
+  const who = [['LC supervisor', supTxt(sh, 'LC')], ['FIC supervisor', supTxt(sh, 'FIC')], ['TRC duty manager', dmOn(sh).map(d => d.st.name).join(' / ')], [UL_NAME[u] + ' supervisors', supL(L)], [UL_NAME[oth] + ' supervisors', supL(O)]];
+  const card = (i, s, body, t = '') => `<section class="step ${s[2] ? 'done' : ''} ${s[2] === null ? 'opt' : ''}" id="st-${s[0]}"><h2><span class="num">${s[2] ? '✓' : s[2] === null ? '+' : i + 1}</span>${esc(s[1])}${s[2] === null ? '<small>only when needed</small>' : ''}<span class="r">${t}</span></h2>${body}</section>`;
+  return `<section class="hero"><div><p>FAL Ramp department · ${esc(UL_NAME[u])} · ${esc(dLabel(S.date))} · ${esc(SHCODE[sh])} · draft, admins only</p><h1>${SHN[sh]} shift ${esc(sh)}</h1><p>You: <b>${esc(me() || SESSION.name || '')}</b> · ${done}/${req.length} steps done</p></div>
+    <div class="with"><b>With you this shift</b>${who.map(([k, v]) => `<div class="sm"><span style="opacity:.8">${esc(k)}:</span> <b>${esc(v || '-')}</b></div>`).join('')}</div></section>
+    <div class="steps">${steps.map((s, i) => card(i, s, B[s[0]], tools[s[0]] || '')).join('')}</div>`;
+}
+for (const u of ['RAMP', 'BSMT']) { const k = UL_VIEW[u], f0 = VIEWS[k]; VIEWS[k] = () => { const h = f0(); if (!isAdmin()) return h; return ulPage(u) + h.replace(/^\s*<section class="hero">[\s\S]*?<\/section>/, ''); }; }
+function ulArr(u, k) { return structuredClone(ulGet(u, S.date, S.shift)[k] || []); }
+document.addEventListener('click', async ev => {
+  const b = ev.target.closest('[data-act^="ul"]'); if (!b || !isAdmin() || b.tagName === 'SELECT' || b.tagName === 'TEXTAREA') return;
+  const u = b.dataset.u, a = b.dataset.act, i = b.dataset.i == null ? -1 : +b.dataset.i, L = ulGet(u, S.date, S.shift), P = ulPrev(u).L;
+  try {
+    if (a === 'ulDo') { const p = { [b.dataset.k]: ulWho() }; if (b.dataset.k === 'equipChk') p.equip = ulEquip(u, L, P).map(({ carried, ...e }) => e); return await ulSave(u, p); }
+    if (a === 'ulUndo') return await ulSave(u, { [b.dataset.k]: null });
+    if (a === 'ulHo') { if (!L.takeover) return toast('Take over the shift first (step 1)'); if (!(L.events || []).length) return toast('Add at least one shift event (or "All ops normal")'); if (!(L.audits || []).length) return toast('Do the shift audit first'); if (!L.equipChk) return toast('Confirm the devices and vehicles first');
+      const n = $('#ulN'), p = $('#ulP'); return await ulSave(u, { notes: n ? n.value : L.notes || '', pending: p ? p.value : L.pending || '', handover: { done: true, ...ulWho() } }); }
+    if (a === 'ulSupCopy') return await ulSave(u, { sups: structuredClone(P.sups || []) });
+    if (a === 'ulSupDel') { const s = ulArr(u, 'sups'); s.splice(i, 1); return await ulSave(u, { sups: s }); }
+    if (a === 'ulSup') { const s = ulArr(u, 'sups'), c = i >= 0 ? s[i] : {}, rep = u === 'BSMT' ? bsOf().map(r => r.name) : rrAll().filter(r => r.date === S.date && r.shift === S.shift).map(r => r.name);
+      const cl = posList(c.loc), oth = UL_LOCS[u]().filter(l => l !== cl[0]);
+      return fDlg(`${UL_NAME[u]} location supervisor`, [{ k: 'loc', label: 'Location', req: 1, val: cl[0] || '', list: UL_LOCS[u]() }, ...oth.map((l, j) => ({ k: 'al' + j, type: 'check', label: 'Also covering ' + l, val: cl.slice(1).includes(l) })), { k: 'why', label: 'Reason for covering more than one location', type: 'select', val: c.why || '', opts: [['', '-'], ...MP_WHY] }, { k: 'name', label: 'Supervisor name', req: 1, val: c.name || '', list: [...new Set(rep)] }, { k: 'prn', label: 'PRN', val: c.prn || '', ph: '8 digits' }, { k: 'mob', label: 'Mobile (optional)', val: c.mob || '' }], async v => {
+        if (v.prn && !/^\d{8}$/.test(v.prn)) throw new Error('PRN is 8 digits'); const l0 = v.loc.trim().toUpperCase(), locs = [l0, ...oth.filter((l, j) => v['al' + j] && l !== l0)]; if (locs.length > 1 && !v.why) throw new Error('Choose the reason for covering more than one location'); const r = { loc: locs.join(' + '), locs, name: v.name.trim(), prn: v.prn.trim(), mob: v.mob.trim() }; if (locs.length > 1) r.why = v.why; if (i >= 0) s[i] = r; else s.push(r); await ulSave(u, { sups: s }); }); }
+    if (a === 'ulDly') { const s = ulArr(u, 'dly');
+      return fDlg(`${UL_NAME[u]} delay`, [{ k: 'flt', label: 'Flight', req: 1, ph: 'e.g. SM455', list: delaysFor(S.shift).map(d => d.flt) }, { k: 'mins', label: 'Minutes (if known)', ph: 'e.g. 20' }, { k: 'reason', label: 'Reason and action taken', req: 1, type: 'textarea', ph: 'e.g. arrival belt stopped 20 min, bags moved to belt 5' }], async v => {
+        if (v.mins && !/^\d+$/.test(v.mins.trim())) throw new Error('Minutes: numbers only'); s.push({ flt: v.flt.toUpperCase().replace(/\s+/g, ''), mins: v.mins.trim(), reason: v.reason.trim(), ...ulWho() }); await ulSave(u, { dly: s }); }); }
+    if (a === 'ulDlyDel') { const s = ulArr(u, 'dly'); s.splice(i, 1); return await ulSave(u, { dly: s }); }
+    if (a === 'ulEv') { const s = ulArr(u, 'events'), c = i >= 0 ? s[i] : null;
+      return fDlg(c ? 'Edit event' : 'Add event', [{ k: 't', label: 'What happened', req: 1, type: 'textarea', val: c ? c.t : '', ph: 'e.g. 6 extra workers requested by the duty manager, not available' }], async v => {
+        if (c) s[i] = { ...c, t: v.t.trim(), edBy: ulWho().by, edAt: nowStamp() }; else s.push({ t: v.t.trim(), ...ulWho() }); await ulSave(u, { events: s }); }); }
+    if (a === 'ulAud') { const s = ulArr(u, 'audits'), c = i >= 0 ? s[i] : { items: {} }, it = UL_AUD[u];
+      openDlg(`<h3 style="margin:0">${esc(UL_NAME[u])} shift audit</h3><div class="fg"><div class="f"><label for="ua-n">Staff name</label><input id="ua-n" required value="${esc(c.name || '')}"></div><div class="f"><label for="ua-p">PRN</label><input id="ua-p" inputmode="numeric" value="${esc(c.prn || '')}"></div><div class="f"><label for="ua-w">Flight or location</label><input id="ua-w" required value="${esc(c.where || '')}" placeholder="e.g. QR1189 / T4 belt 3"></div></div>
+        ${it.map((q, k) => { const r = (c.items || {})['i' + k] || {}; return `<div class="q"><b>${String.fromCharCode(65 + k)}.</b> ${esc(q)}<div class="row" style="flex-wrap:wrap">${['OK', 'Finding', 'N/A'].map(o => `<label class="ck"><input type="radio" name="ua${k}" value="${o}" ${(r.r || 'OK') === o ? 'checked' : ''}> ${o}</label>`).join('')}<input id="ua-c${k}" placeholder="Comment / action (needed for a finding)" value="${esc(r.n || '')}" style="flex:1;min-width:180px"></div></div>`; }).join('')}
+        <div class="f"><label for="ua-x">Overall note</label><textarea id="ua-x" rows="2">${esc(c.note || '')}</textarea></div>
+        <div class="row dlgact" style="justify-content:flex-end"><button type="button" class="ghost" id="dCancel">Cancel</button>${i >= 0 ? '<button type="button" class="ghost" id="uaDel">Delete</button>' : ''}<button class="p">Save audit</button></div>`, async () => {
+        const name = $('#ua-n').value.trim(), where = $('#ua-w').value.trim(), prn = $('#ua-p').value.trim(); if (!name || !where) throw new Error('Write the staff name and the flight or location'); if (prn && !/^\d{8}$/.test(prn)) throw new Error('PRN is 8 digits');
+        const items = {}; it.forEach((q, k) => { const r = (document.querySelector(`#dlg input[name="ua${k}"]:checked`) || {}).value || 'OK', n = $('#ua-c' + k).value.trim(); if (r === 'Finding' && n.length < 3) throw new Error(`Write the action for finding ${String.fromCharCode(65 + k)}`); items['i' + k] = { r, n }; });
+        const rec = { name, prn, where: where.toUpperCase(), items, note: $('#ua-x').value.trim(), ...(i >= 0 ? { by: c.by, at: c.at, edBy: ulWho().by, edAt: nowStamp() } : ulWho()) };
+        if (i >= 0) s[i] = rec; else s.push(rec); await ulSave(u, { audits: s }); toast('Audit saved'); });
+      const del = $('#uaDel'); if (del) del.onclick = async () => { s.splice(i, 1); await ulSave(u, { audits: s }); $('#dlg').close(); };
+      return; }
+    if (a === 'ulEvDel') { const s = ulArr(u, 'events'); s.splice(i, 1); return await ulSave(u, { events: s }); }
+    if (a === 'ulEqDel' || a === 'ulEqEd') { const s = ulEquip(u, L, P).map(({ carried, ...e }) => e), c = i >= 0 ? s[i] : {};
+      if (a === 'ulEqDel') { s.splice(i, 1); return await ulSave(u, { equip: s, equipChk: null }); }
+      return fDlg(i >= 0 ? 'Edit item' : 'Add device or vehicle', [{ k: 'item', label: 'Item', req: 1, val: c.item || '', ph: 'e.g. Radio 05, Car 067, Tractor 12' }, { k: 'loc', label: 'Location', val: c.loc || '', list: UL_LOCS[u]() }, { k: 'status', label: 'Status', type: 'select', opts: UL_EQ, val: c.status || 'OK' }, { k: 'note', label: 'Note', val: c.note || '' }], async v => {
+        const r = { item: v.item.trim(), loc: v.loc.trim().toUpperCase(), status: v.status, note: v.note.trim() }; if (i >= 0) s[i] = r; else s.push(r); await ulSave(u, { equip: s, equipChk: null }); }); }
+  } catch (e) { toast(e.message || String(e)); }
+});
+document.addEventListener('change', async ev => { const t = ev.target; if (!t.dataset || !isAdmin()) return;
+  if (t.dataset.act === 'ulEqSt') { const u = t.dataset.u, L = ulGet(u, S.date, S.shift), s = ulEquip(u, L, ulPrev(u).L).map(({ carried, ...e }) => e); s[+t.dataset.i].status = t.value; await ulSave(u, { equip: s, equipChk: null }); }
+  if (t.dataset.act === 'ulTxt') await ulSave(t.dataset.u, { [t.dataset.f]: t.value }); });
+Object.assign(AR, { 'Team and location supervisors': 'الفريق ومشرفو المواقع', '+ Location supervisor': '+ مشرف موقع', 'Start audit': 'بدء التدقيق' });
+/* ---------- Daily report layout A (27DEC): data for the FIC part (whole FIC team per shift with position and attendance) ---------- */
+{ const _cP = ctxData; ctxData = function () { const c = _cP.apply(this, arguments); try { if (c && c.shifts) c.shifts.forEach(x => {
+  const al = allocOf(x.sh, 'FIC'), duty = onDuty('FIC', S.date, x.sh), extra = (al.extra || []).map(id => ({ st: staffOf('FIC').find(s => s.id === id), code: 'EXT' })).filter(d => d.st);
+  x.ficRows = [...duty, ...extra].map(d => { const a = S.att.find(z => z.staffId === d.st.id && z.date === S.date); return { name: sn(d.st.id), code: d.code, pos: (al.duty || {})[d.st.id] || (al.sup === d.st.name ? 'SHIFT SUPERVISOR' : ''), att: a ? a.status : '' }; });
+  if (x.ficRows.length) x.has = true; }); } catch (e) {} return c; }; }
+/* ---------- More than one position under one person (FIC staff, Ramp / Basement location supervisors) ----------
+   Used when there is a no show or reduced manpower. FIC: alloc.duty[id] = "SITA + RADIO", alloc.multiWhy[id] = reason.
+   Ramp / Basement: sups[i].loc = "NEW + OLD", sups[i].locs = [...], sups[i].why. */
+const MP_WHY = ['No show', 'Reduced manpower', 'Sick / left early', 'Other'];
+Object.assign(AR, { 'Positions for': 'المواقع لـ', 'More than one position': 'أكثر من موقع', 'Reason for covering more than one position': 'سبب تغطية أكثر من موقع', 'Also covering': 'يغطي أيضاً' });
+function posMultiBtn(al, st) {
+  const l = posList((al.duty || {})[st.id]), why = (al.multiWhy || {})[st.id];
+  return `<button type="button" class="sm ghost" data-act="posMulti" data-id="${esc(st.id)}" title="More than one position (no show / reduced manpower)" aria-label="More positions for ${esc(st.name)}" style="margin-inline-start:4px">＋</button>${l.length > 1 ? `<div class="sm" style="margin-top:3px"><b>${l.map(esc).join(' + ')}</b>${why ? ` <span class="mut">· ${esc(why)}</span>` : ''}</div>` : ''}`;
+}
+document.addEventListener('click', ev => {
+  const b = ev.target.closest('[data-act="posMulti"]'); if (!b) return; ev.preventDefault(); ev.stopPropagation();
+  const id = b.dataset.id, al0 = allocOf(S.shift), cur = posList((al0.duty || {})[id]), st = staffOf(S.func).find(s => s.id === id), nm = st ? st.name : sn(id);
+  const opts = FUNCS.FIC.duties;
+  fDlg(`Positions for ${nm}`, [...opts.map((p, i) => ({ k: 'p' + i, type: 'check', label: p, val: cur.includes(p) })),
+    { k: 'why', label: 'Reason for covering more than one position', type: 'select', val: (al0.multiWhy || {})[id] || '', opts: [['', '-'], ...MP_WHY] }], async v => {
+    const pick = opts.filter((p, i) => v['p' + i]), order = [...cur.filter(p => pick.includes(p)), ...pick.filter(p => !cur.includes(p))];
+    if (order.length > 1 && !v.why) throw new Error('Choose the reason (no show / reduced manpower)');
+    const al = structuredClone(allocOf(S.shift)); al.duty = al.duty || {}; al.multiWhy = al.multiWhy || {};
+    if (order.length) al.duty[id] = order.join(' + '); else delete al.duty[id];
+    if (order.length > 1) al.multiWhy[id] = v.why; else delete al.multiWhy[id];
+    saveAlloc(al); render(); toast(order.length > 1 ? `${nm}: ${order.join(' + ')}` : 'Position saved');
+  }, { pre: '<p class="sm mut" style="margin:4px 0">Tick every position this person covers. Use it when there is a no show or reduced manpower.</p>' });
+}, true);
 /* ---------- routing & boot ---------- */
 const route = () => { let h = location.hash.slice(1); h = ALIAS[h] || h; view = VIEWS[h] ? h : 'shift'; render(); };
 window.addEventListener('hashchange', route);

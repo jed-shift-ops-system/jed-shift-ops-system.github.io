@@ -30,6 +30,23 @@
 .doc .sig{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin-top:26px}
 .doc .sig div{border-top:1px solid #828282;padding-top:4px;color:#5c6b72;font-size:11px}
 .doc .ft{margin-top:20px;padding-top:6px;border-top:1px solid #d5dde0;color:#828282;font-size:10px;display:flex;justify-content:space-between}
+.doc .part{color:#fff;font-size:16px;font-weight:600;padding:9px 12px;margin:22px 0 0;display:flex;justify-content:space-between;align-items:baseline;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.doc .part small{font-weight:400;font-size:11px;opacity:.9}
+.doc .p-lc{background:#1f5fa8}.doc .p-fic{background:#1f8a5b}.doc .p-rmp{background:#d9761e}.doc .p-bsm{background:#7a4cb3}
+.doc .u-lc h2,.doc .u-lc h3{border-color:#1f5fa8}.doc .u-lc h2{background:#1f5fa8}.doc .u-lc h3{color:#1f5fa8}.doc .u-lc th{background:#e3edf8;color:#1f5fa8}
+.doc .u-fic h2{background:#1f8a5b}.doc .u-fic h3{color:#1f8a5b;border-color:#1f8a5b}.doc .u-fic th{background:#e2f3ea;color:#16683f}
+.doc .u-lc,.doc .u-fic{border-inline-start:4px solid;padding-inline-start:10px}.doc .u-lc{border-color:#1f5fa8}.doc .u-fic{border-color:#1f8a5b}
+.doc .shh{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;background:#f1f4f6;padding:5px 8px;margin:12px 0 4px;font-weight:600}
+.doc .shh span{font-weight:400;color:#5c6b72}
+.doc .toc{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 0}.doc .toc span{color:#fff;border-radius:4px;padding:3px 9px;font-weight:600;font-size:11px;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.doc th.c-lc{color:#1f5fa8}.doc th.c-fic{color:#16683f}
+.doc .pbreak{break-before:page}
+.doc .shh{border-inline-start:5px solid #1f5fa8;background:#eef3f9;font-size:13px;padding:7px 10px;margin:16px 0 6px}.doc .u-fic .shh{border-color:#1f8a5b;background:#edf7f1}
+.doc .shh .chk{display:block;font-size:11px;margin-top:2px;color:#33434b;font-weight:400}
+.doc .cols2{column-count:2;column-gap:14px;margin:0 0 6px}.doc .cols2 div{break-inside:avoid;padding:2px 0;border-bottom:1px dotted #c9d3d7;display:flex;gap:6px}.doc .cols2 b{min-width:0;flex:1}.doc .cols2 .cd{color:#5c6b72;font-size:11px}
+.doc .lbl{font-size:11px;font-weight:600;color:#5c6b72;margin:8px 0 2px}
+.doc .pos td{font-size:13px;font-weight:600;text-align:center}.doc .pos th{text-align:center}
+.doc .chips{display:flex;flex-wrap:wrap;gap:4px;margin:2px 0 6px}.doc .chips span{border:1px solid #c9d3d7;border-radius:10px;padding:1px 8px;font-size:10.5px;color:#33434b}
 .doc [dir=rtl]{font-family:'Tajawal','Rubik',Arial,sans-serif}
 @media print{.doc{padding:0;max-width:none}.doc h2{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
 @page{size:A4;margin:12mm}`;
@@ -119,6 +136,70 @@
 
 
   /* 0. Unified LC + FIC shift report (each function feeds its own part) */
+  /* Daily report layout A (27DEC): shared page 1, then one coloured part per department (LC, FIC; Ramp and Basement later) */
+  function partsBody(c, k) {
+    const { st, amdH, yes, hov, dev } = k, U = [['lc', 'LC', 'Load Control', 'p-lc'], ['fic', 'FIC', 'FIC OAL', 'p-fic']];
+    let b = head(c.logo, 'Daily Shift Report', 'FAL Load Control (T.C.C) and FIC OAL · Jeddah · ' + dayName(c.date) + ' ' + dmy(c.date));
+    const ev = c.shifts.reduce((n, x) => n + x.lc.events.length + x.fic.events.length, 0), devN = c.shifts.reduce((n, x) => n + x.lc.equip.filter(dev).length + x.fic.equip.filter(dev).length, 0);
+    b += `<div class="meta"><span><b>Flights in DFS</b> ${e(c.flightsTotal)}</span><span><b>Delays</b> ${c.delays.length}</span><span><b>Shift events</b> ${ev}</span><span><b>LC audits</b> ${(c.audits || []).length}</span><span><b>Device issues</b> ${devN}</span><span><b>Repositions</b> ${(c.repos || []).length}</span><span><b>Overtime</b> ${c.ot.length}</span><span><b>Attendance issues</b> ${c.att.length}</span></div>`;
+    const ho = p => hov(p) ? '<span class="ok">✓</span>' : '<span class="bad">✗</span>';
+    b += '<h2>Day at a glance · all departments</h2><table><thead><tr><th>Shift</th><th class="c-lc">Load Control supervisor</th><th class="c-fic">FIC supervisor</th><th>TRC duty manager</th><th>Delays</th><th>Handed over</th></tr></thead><tbody>' +
+      c.shifts.map(x => `<tr><td><b>${e(x.name)}</b> ${e(x.code)}</td><td>${e(x.lcSup || '-')}</td><td>${e(x.ficSup || '-')}</td><td>${e(x.dm.join(' / ') || '-')}</td><td>${c.delays.filter(d => d.shift === x.sh).length}</td><td>LC ${ho(x.lc)} · FIC ${ho(x.fic)}</td></tr>`).join('') + '</tbody></table>';
+    const dRows = c.delays.map(d => { const l = d.lc, f = d.fic; return [H(`<b>${e(d.flt)}</b>`), d.shift || '-',
+      l ? H(`<b>${e(l.code)}</b> · ${e(l.time)} · ${e(l.reason)}<div class="muted">Airline: ${e(l.given || '-')} · SGS confirmed: ${e(l.conf || '-')} · MVT ${l.mvt ? '<span class="ok">sent</span>' : '<span class="bad">not ticked</span>'}</div><div class="muted">✎ ${e(st(l))}</div>${amdH(l, 'lc')}`) : H('<span class="muted">waiting for LC</span>'),
+      f ? H(`<b>${e(f.code)}</b> · ${e(f.time)} · ${nl(f.text)}<div>${f.chg ? '<span class="bad">SGS chargeable' + ((f.chgC || []).length ? ' (code ' + e(f.chgC.join(', ')) + ')' : '') + '</span>' : '<span class="muted">not SGS chargeable</span>'}${f.atd ? ' · ATD ' + e(f.atd) + 'z' : ''}</div><div class="muted">✎ ${e(st(f))}</div>${amdH(f, 'fic')}`) : H('<span class="muted">waiting for FIC</span>')]; });
+    b += '<h2>Delays · one record per flight</h2>' + (dRows.length ? `<table><thead><tr><th>Flight</th><th>Shift</th><th class="c-lc">Load Control part</th><th class="c-fic">FIC part (final in FIDS)</th></tr></thead><tbody>${dRows.map(r => `<tr>${r.map(x => `<td>${x && x.__html ? x.__html : nl(x)}</td>`).join('')}</tr>`).join('')}</tbody></table>` : '<div class="box muted">No delays recorded</div>');
+    if ((c.standing || []).length) b += `<div class="box" style="border-top:1px solid #c9d3d7;margin-top:8px"><b>📌 Standing items (still open)</b>${c.standing.map(l => `<div>${e(l)}</div>`).join('')}</div>`;
+    const cnt = (k, f) => ({ ev: c.shifts.reduce((n, x) => n + x[k].events.length, 0), dev: c.shifts.reduce((n, x) => n + x[k].equip.filter(dev).length, 0), ho: c.shifts.filter(x => hov(x[k])).length, att: c.att.filter(a => a.func === f).length, ot: c.ot.filter(o => o.func === f).length });
+    const lcN = cnt('lc', 'LC'), fiN = cnt('fic', 'FIC');
+    b += `<h2>By department</h2><table><thead><tr><th>Department</th><th>Shifts handed over</th><th>Events</th><th>Device issues</th><th>Delay parts missing</th><th>Attendance issues</th><th>Overtime</th><th>Other</th></tr></thead><tbody>
+      <tr><td><b style="color:#1f5fa8">Load Control</b></td><td>${lcN.ho} of 3</td><td>${lcN.ev}</td><td>${lcN.dev}</td><td>${c.delays.filter(d => !d.lc).length}</td><td>${lcN.att}</td><td>${lcN.ot}</td><td>${(c.audits || []).length} audit(s)</td></tr>
+      <tr><td><b style="color:#1f8a5b">FIC OAL</b></td><td>${fiN.ho} of 3</td><td>${fiN.ev}</td><td>${fiN.dev}</td><td>${c.delays.filter(d => !d.fic).length}</td><td>${fiN.att}</td><td>${fiN.ot}</td><td>${(c.repos || []).filter(r => r.kind !== 'standing').length} reposition(s)</td></tr></tbody></table>`;
+    b += `<div class="toc">${U.map((u, i) => `<span class="${u[3]}">Part ${i + 1} · ${e(u[2])}</span>`).join('')}</div>`;
+    const logRows = p => { const r = [];
+      if (!p.events.length) r.push(['Events', 'All ops normal']);
+      p.events.forEach(v => r.push(['Event', H(`${nl(v.t)}<div class="muted">✎ ${e(v.by || '-')}${v.at ? ' · ' + e(v.at) : ''}</div>`)]));
+      p.equip.filter(dev).forEach(q => r.push(['Device', H(`<b>${e(q.item)}</b> · <span class="${q.status === 'OK' ? '' : 'bad'}">${e(q.status)}</span>${q.remarks ? ' · ' + e(q.remarks) : ''}`)]));
+      if (p.notes) r.push(['Handover', H(nl(p.notes))]); if (p.pending) r.push(['Pending', H(nl(p.pending))]); return r; };
+    const shh = (x, sup, p) => `<div class="shh">${e(x.name)} · ${e(x.code)}<span>Supervisor: <b>${e(sup || '-')}</b> · TRC DM: ${e(x.dm.join(' / ') || '-')}</span>${p ? `<span class="chk">${yes(p.takeover, 'Taken over')} &nbsp; ${yes(p.equipChk, 'Devices checked')} &nbsp; ${yes(hov(p), 'Handed over')}</span>` : ''}</div>`;
+    const active = p => p.takeover || p.equipChk || hov(p) || p.events.length || p.notes || p.pending;
+    const people = (f) => [tbl(['Shift', 'Name (PRN)', 'Duty', 'Status', 'Remarks', 'Entered by'], c.att.filter(a => a.func === f).map(a => [a.shift || '-', `${a.name} (${a.prn})`, a.duty, a.status, a.remarks, a.by]), 'No attendance issues'),
+      tbl(['Shift', 'Name (PRN)', 'From–To', 'Flight // reason', 'Entered by · status'], c.ot.filter(o => o.func === f).map(o => [o.shift || '-', `${o.name} (${o.prn})`, `${o.from}–${o.to}`, `${o.flight || ''}${o.flight ? ' // ' : ''}${o.reason}`, `${o.sup} · ${o.status}`]), 'No overtime recorded')];
+    const eqEnd = fn => { const q = c.equipEnd.find(z => z.func === fn); if (!q) return '<h3>Devices and vehicles · end of day</h3><div class="box muted">No list kept yet</div>';
+      const bad = q.items.filter(i => i.status !== 'OK' || (i.remarks || '').trim()), ok = q.items.filter(i => !bad.includes(i));
+      return `<h3>Devices and vehicles · end of day <span class="muted">(last checked ${q.chk ? e(st(q.chk)) : 'not confirmed'}, shift ${e(q.sh)})</span></h3>` + (bad.length ? tbl(['Item', 'Status', 'Remarks'], bad.map(i => [i.item, H(`<span class="${i.status === 'OK' ? 'ok' : 'bad'}">${e(i.status)}</span>`), i.remarks || ''])) : '<div class="ok" style="margin:2px 0">No device issues</div>') +
+        (ok.length ? `<div class="lbl">${ok.length} item${ok.length === 1 ? '' : 's'} OK</div><div class="chips">${ok.map(i => `<span>${e(i.item)}</span>`).join('')}</div>` : ''); };
+    /* Part 1 · LC */
+    b += `<div class="pbreak"></div><div class="part p-lc">Part 1 · Load Control <small>FAL Load Control (T.C.C)</small></div><div class="u-lc">`;
+    for (const x of c.shifts) {
+      b += shh(x, x.lcSup, x.lc);
+      if (!active(x.lc) && !x.rows.length) { b += '<div class="box muted" style="border-top:1px solid #c9d3d7">Nothing entered for this shift</div>'; continue; }
+      if ((x.supportLC || []).length) b += `<div class="muted">Added staff: ${x.supportLC.map(e).join(' · ')}</div>`;
+      b += '<div class="lbl">Shift log</div>' + tbl(['Type', 'Entry'], logRows(x.lc)).replace('<table>', '<table class="lg">');
+      const au = (c.audits || []).filter(a => a.shift === x.sh);
+      if (au.length) b += tbl(['Shift audit', 'Staff', 'Flight', 'Findings'], au.map(a => ['Audit', `${a.name} (${a.prn || ''})`, a.flight, H(`${Object.values(a.items || {}).filter(i => i.r === 'Finding').length ? '<span class="bad">' + Object.values(a.items || {}).filter(i => i.r === 'Finding').length + ' finding(s)</span>' : '<span class="ok">none</span>'} · by ${e(a.sup)}`)]));
+      if (x.rows.length) b += `<div class="lbl">Staff allocation (${x.rows.length})</div><div class="cols2">${x.rows.map(r => `<div><b>${e(r.name)}</b><span class="cd">${e(r.code)}</span><span>${r.assign && r.assign !== '****' ? e(r.assign) : '<span class="muted">no flight</span>'}</span></div>`).join('')}</div>`;
+    }
+    b += eqEnd('Load Control') + '<h3>Attendance</h3>' + people('LC')[0] + '<h3>Overtime</h3>' + people('LC')[1] + '</div>';
+    /* Part 2 · FIC */
+    b += `<div class="pbreak"></div><div class="part p-fic">Part 2 · FIC OAL <small>Flight Information Control</small></div><div class="u-fic">`;
+    const POS = ['SITA', 'RADIO', 'FLYNAS', 'O.C.C'];
+    for (const x of c.shifts) {
+      b += shh(x, x.ficSup, x.fic);
+      const fr = x.ficRows || [], hasPos = Object.keys(x.pos || {}).length;
+      if (!active(x.fic) && !fr.length && !hasPos) { b += '<div class="box muted" style="border-top:1px solid #c9d3d7">Nothing entered for this shift</div>'; continue; }
+      b += '<div class="lbl">FIC positions</div>' + `<table class="pos"><thead><tr>${[...POS, ...Object.keys(x.pos || {}).filter(p => !POS.includes(p))].map(p => `<th>${e(p)}</th>`).join('')}</tr></thead><tbody><tr>${[...POS, ...Object.keys(x.pos || {}).filter(p => !POS.includes(p))].map(p => `<td>${(x.pos[p] || []).length ? x.pos[p].map(e).join('<br>') : '<span class="muted">-</span>'}</td>`).join('')}</tr></tbody></table>`;
+      const noPos = fr.filter(r => !r.pos && !r.att), attX = fr.filter(r => r.att);
+      if (fr.length) b += `<div class="lbl">Team on shift (${fr.length})</div><div class="chips">${fr.filter(r => r.pos && !r.att).map(r => `<span>${e(r.name)} · ${e(r.pos)}</span>`).join('')}${noPos.map(r => `<span>${e(r.name)} · <i>no position</i></span>`).join('')}${attX.map(r => `<span class="bad">${e(r.name)} · ${e(r.att)}</span>`).join('')}</div>`;
+      if ((x.support || []).length) b += `<div class="muted">Added staff: ${x.support.map(e).join(' · ')}</div>`;
+      b += '<div class="lbl">Shift log</div>' + tbl(['Type', 'Entry'], logRows(x.fic)).replace('<table>', '<table class="lg">');
+      const rp = (c.repos || []).filter(r => r.shift === x.sh && r.kind !== 'standing');
+      if (rp.length) b += '<div class="lbl">Aircraft repositions</div>' + tbl(['Time (UTC)', 'Flight / aircraft', 'Old parking', 'New parking', 'Tow / taxi', 'Info from'], rp.map(r => [r.time || '-', [r.flt, r.reg].filter(Boolean).join(' · ') || '-', r.from, H(`<b>${e(r.to)}</b>`), r.how || '', r.inf || '']));
+    }
+    b += eqEnd('FIC') + '<h3>Attendance</h3>' + people('FIC')[0] + '<h3>Overtime</h3>' + people('FIC')[1] + '</div>';
+    b += `<div class="sig"><div>LC supervisor</div><div>FIC supervisor</div><div>TRC duty manager</div></div>` + foot('DSR-' + dmy(c.date), c.generated);
+    return b;
+  }
   function shiftReport(c) {
     const st = o => o ? `${o.by || '-'}${o.at ? ' · ' + o.at : ''}` : '';
     const amdS = (x, k) => `${x.code || '-'} ${x.time || '-'} ${(k === 'lc' ? x.reason : x.text) || ''}`.trim();
@@ -188,6 +269,7 @@
     text += '\nATTENDANCE\n' + (c.att.map(a => `${a.shift || '-'} ${a.func} ${a.name} (${a.prn}) - ${a.status}${a.remarks ? ' - ' + a.remarks : ''} [${a.by || '-'}]`).join('\n') || 'NIL');
     text += '\n\nOVERTIME\n' + (c.ot.map(o => `${o.shift || '-'} ${o.func} ${o.name} (${o.prn}) ${o.from}-${o.to} ${o.flight || ''} ${o.reason} [${o.sup}]`).join('\n') || 'NIL');
     b += `<div class="sig"><div>LC supervisor</div><div>FIC supervisor</div><div>TRC duty manager</div></div>` + foot('LC-FIC-' + dmy(c.date), c.generated);
+    b = partsBody(c, { st, amdH, yes, hov, dev, shown });
     const sheets = [
       { name: 'Day at a glance', rows: [['Shift', 'LC supervisor', 'FIC supervisor', 'TRC duty manager', 'Events', 'Delays', 'LC handed over', 'FIC handed over'], ...c.shifts.map(x => [x.name + ' ' + x.code, x.lcSup, x.ficSup, x.dm.join(' / '), x.lc.events.length + x.fic.events.length, c.delays.filter(d => d.shift === x.sh).length, hov(x.lc) ? st(hov(x.lc)) : 'No', hov(x.fic) ? st(hov(x.fic)) : 'No'])] },
       { name: 'Delays', rows: [['Flight', 'Shift', 'LC code', 'LC time', 'LC reason', 'Given by (airline)', 'Confirmed by (SGS)', 'MVT sent', 'LC entered by', 'FIDS code', 'FIDS time', 'FIDS text', 'SGS chargeable', 'FIC entered by'], ...c.delays.map(d => { const l = d.lc || {}, f = d.fic || {}; return [d.flt, d.shift, l.code, l.time, l.reason, l.given, l.conf, d.lc ? (l.mvt ? 'Yes' : 'No') : '', d.lc ? st(l) : '', f.code, f.time, f.text, d.fic ? (f.chg ? 'Yes' : 'No') : '', d.fic ? st(f) : '']; })] },
