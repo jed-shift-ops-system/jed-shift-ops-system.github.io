@@ -4229,6 +4229,25 @@ document.addEventListener('click', ev => {
 });
 Object.assign(AR, { 'Briefings still running': 'إحاطات سارية', 'Already running for this flight / airline': 'سارية لهذه الرحلة / الشركة', 'Briefing log · ended and expired': 'سجل الإحاطات · المنتهية', 'Use again': 'استخدام مرة أخرى', 'End': 'إنهاء', 'Briefing ended · kept in the briefing log': 'تم إنهاء الإحاطة · محفوظة في السجل', 'No ended or expired briefings yet.': 'لا توجد إحاطات منتهية بعد.' });
 Object.assign(AR, { 'Email · Outlook web': 'بريد · أوتلوك ويب', 'Email · mail app': 'بريد · تطبيق البريد', 'Email all · Outlook web': 'بريد للجميع · أوتلوك ويب', 'Email all · mail app': 'بريد للجميع · تطبيق البريد', 'Copy all addresses': 'نسخ كل العناوين', 'Whole shift': 'المناوبة كاملة', 'no email': 'لا يوجد بريد' });
+/* Tells open pages when a newer version is on the site, so nobody keeps working on an old copy. */
+{
+  const vNow = ((document.querySelector('script[src*="app.js?v="]') || {}).src || '').match(/app\.js\?v=(\w+)/);
+  let vShown = false;
+  const vBar = () => {
+    if (vShown) return; vShown = true;
+    const d = document.createElement('div'); d.id = 'newVer';
+    d.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);top:8px;z-index:9999;background:#0b5;color:#fff;padding:10px 14px;border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,.25);display:flex;gap:10px;align-items:center;font-weight:600;max-width:94vw';
+    const s = document.createElement('span'); s.textContent = AR && document.documentElement.lang === 'ar' ? 'يوجد إصدار أحدث من النظام. احفظ عملك ثم حدّث الصفحة.' : 'A newer version of the system is ready. Save your work, then reload.';
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'sm'; b.textContent = document.documentElement.lang === 'ar' ? 'تحديث' : 'Reload now';
+    b.onclick = () => location.reload();
+    d.append(s, b); document.body.appendChild(d);
+  };
+  const vCheck = async () => {
+    if (!vNow || vShown) return;
+    try { const t = await fetch('index.html?_=' + Date.now(), { cache: 'no-store' }).then(r => r.ok ? r.text() : ''); const m = t.match(/app\.js\?v=(\w+)/); if (m && m[1] !== vNow[1]) vBar(); } catch (e) {}
+  };
+  if (vNow) { setInterval(vCheck, 120000); document.addEventListener('visibilitychange', () => { if (!document.hidden) vCheck(); }); }
+}
 /* ---------- routing & boot ---------- */
 const route = () => { let h = location.hash.slice(1); h = ALIAS[h] || h; view = VIEWS[h] ? h : 'shift'; render(); };
 window.addEventListener('hashchange', route);
