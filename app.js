@@ -4168,6 +4168,64 @@ document.addEventListener('click', ev => {
     saveAlloc(al); render(); toast(order.length > 1 ? `${nm}: ${order.join(' + ')}` : 'Position saved');
   }, { pre: '<p class="sm mut" style="margin:4px 0">Tick every position this person covers. Use it when there is a no show or reduced manpower.</p>' });
 }, true);
+/* ---------- Briefings: active list inside "Add briefing" + briefing log (29DEC26) ----------
+   Add briefing shows the briefings still running (today or later), the ones for the flight / airline typed first, each with Edit and End.
+   The Briefings board has a "Briefing log": ended and expired briefings, newest first, with search and "Use again". */
+const brEndDate = b => b.ended ? String(b.ended.at || '').slice(0, 10) : b.to;
+const brStillOn = b => !b.ended && b.to >= S.date;
+const brMatch = (b, flt, al) => { const F = brList(flt), A = brList(al); if (!F.length && !A.length) return false; const bf = b.flt || [], ba = b.al || [];
+  return F.some(f => bf.includes(f) || ba.includes(f.replace(/\d.*$/, ''))) || A.some(a => ba.includes(a) || bf.some(f => f.startsWith(a))); };
+function brActHtml(flt, al) {
+  const act = (S.briefs || []).filter(brStillOn);
+  if (!act.length) return '<p class="sm mut" style="margin:4px 0">No other briefing is running now.</p>';
+  const hit = act.filter(b => brMatch(b, flt, al)), rest = act.filter(b => !hit.includes(b)).sort((a, b) => a.from.localeCompare(b.from));
+  const row = b => `<div class="bract">${brItem(b, false)}${brLocked(b) ? '' : `<div class="row" style="gap:6px;margin:-2px 0 6px;justify-content:flex-end"><button type="button" class="sm ghost" data-act="brDlgEd" data-id="${esc(b._id)}">✎ Edit</button><button type="button" class="sm ghost" data-act="brDlgEnd" data-id="${esc(b._id)}" style="color:var(--red)">End</button></div>`}</div>`;
+  return `${hit.length ? `<div class="sm" style="margin:4px 0"><b>Already running for this flight / airline (${hit.length})</b></div>${hit.map(row).join('')}` : ''}
+    ${rest.length ? `<details class="sm" ${hit.length ? '' : 'open'}><summary>${hit.length ? 'Other' : 'All'} running briefings (${rest.length})</summary>${rest.map(row).join('')}</details>` : ''}`;
+}
+{ const _bD = briefDlg; briefDlg = function (id, pre = {}) {
+  _bD.apply(this, arguments); if (id) return;
+  const fg = $('#dlg .fg1'); if (!fg) return;
+  const box = document.createElement('div'); box.id = 'brActBox'; box.style.cssText = 'border:1px solid var(--line,#ccc);border-radius:8px;padding:6px 8px;margin:6px 0;max-height:260px;overflow:auto';
+  fg.after(box);
+  const upd = () => { const f = $('#x-flt'), a = $('#x-al'); box.innerHTML = '<div class="sm"><b>📣 Briefings still running</b> · edit or end them here</div>' + brActHtml(f ? f.value : '', a ? a.value : ''); };
+  upd(); ['#x-flt', '#x-al'].forEach(s => { const el = $(s); if (el) el.addEventListener('input', upd); });
+}; }
+document.addEventListener('click', async ev => {
+  const b = ev.target.closest('#dlg [data-act="brDlgEd"], #dlg [data-act="brDlgEnd"], #dlg [data-act="brEd"]'); if (!b) return;
+  ev.preventDefault(); ev.stopPropagation();
+  const x = (S.briefs || []).find(z => z._id === b.dataset.id); if (!x) return;
+  if (brLocked(x)) return toast('Management briefings can only be changed by the admin');
+  if (b.dataset.act === 'brDlgEnd') {
+    const { _id, ...old } = x; const ended = { by: me(), at: nowStamp() };
+    await Store.set('brief/' + _id, { ...old, ended }); x.ended = ended; toast('Briefing ended · kept in the briefing log');
+    const box = $('#brActBox'); if (box) { const f = $('#x-flt'), a = $('#x-al'); box.innerHTML = '<div class="sm"><b>📣 Briefings still running</b> · edit or end them here</div>' + brActHtml(f ? f.value : '', a ? a.value : ''); }
+    return;
+  }
+  $('#dlg').close(); briefDlg(x._id);
+}, true);
+/* Briefing log on the board */
+let brLogQ = '';
+function brLogHtml() {
+  const q = brLogQ.trim().toUpperCase();
+  const old = (S.briefs || []).filter(b => !brStillOn(b)).filter(b => !q || [b.msg, ...(b.flt || []), ...(b.al || []), ...(b.locs || []), b.by, BR_KIND[b.kind]].join(' ').toUpperCase().includes(q))
+    .sort((a, b) => brEndDate(b).localeCompare(brEndDate(a)));
+  return old.length ? old.slice(0, 200).map(b => `<div>${brItem(b, false)}<div class="sm mut" style="margin:-4px 0 8px;display:flex;gap:8px;align-items:center;justify-content:flex-end">${b.ended ? `Ended by ${esc(b.kind === 'mgmt' && !isAdmin() ? 'Admin' : (b.ended.by || '-'))} · ${esc(b.ended.at || '')}` : `Expired after ${esc(dLabel(b.to))}`}<button type="button" class="sm ghost" data-act="brReuse" data-id="${esc(b._id)}">Use again</button></div></div>`).join('')
+    : `<p class="sm mut" style="margin:4px 0">${q ? 'No old briefing matches.' : 'No ended or expired briefings yet.'}</p>`;
+}
+{ const _bB = briefBoard; briefBoard = function () {
+  const h = _bB.apply(this, arguments), n = (S.briefs || []).filter(b => !brStillOn(b)).length;
+  const log = `<details class="sm brlog" style="margin-top:6px" ${brLogQ ? 'open' : ''}><summary>🗂 Briefing log · ended and expired (${n})</summary>
+    <input id="brLogQ" placeholder="Search flight, airline, text or name" value="${esc(brLogQ)}" style="margin:6px 0;width:100%;max-width:340px"><div id="brLogL">${brLogHtml()}</div></details>`;
+  return h.replace(/<\/div>\s*$/, log + '</div>');
+}; }
+document.addEventListener('input', ev => { if (ev.target.id !== 'brLogQ') return; brLogQ = ev.target.value; const l = $('#brLogL'); if (l) l.innerHTML = brLogHtml(); });
+document.addEventListener('click', ev => {
+  const b = ev.target.closest('[data-act="brReuse"]'); if (!b) return; ev.stopPropagation();
+  const x = (S.briefs || []).find(z => z._id === b.dataset.id); if (!x) return;
+  briefDlg(null, { kind: x.kind === 'mgmt' && !isAdmin() ? 'sup' : x.kind, aud: x.aud, msg: x.msg, flt: x.flt, al: x.al, locs: x.locs });
+});
+Object.assign(AR, { 'Briefings still running': 'إحاطات سارية', 'Already running for this flight / airline': 'سارية لهذه الرحلة / الشركة', 'Briefing log · ended and expired': 'سجل الإحاطات · المنتهية', 'Use again': 'استخدام مرة أخرى', 'End': 'إنهاء', 'Briefing ended · kept in the briefing log': 'تم إنهاء الإحاطة · محفوظة في السجل', 'No ended or expired briefings yet.': 'لا توجد إحاطات منتهية بعد.' });
 /* ---------- routing & boot ---------- */
 const route = () => { let h = location.hash.slice(1); h = ALIAS[h] || h; view = VIEWS[h] ? h : 'shift'; render(); };
 window.addEventListener('hashchange', route);

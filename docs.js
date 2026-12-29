@@ -43,11 +43,12 @@
 .doc .pbreak{break-before:page}
 .doc .shh{border-inline-start:5px solid #1f5fa8;background:#eef3f9;font-size:13px;padding:7px 10px;margin:16px 0 6px}.doc .u-fic .shh{border-color:#1f8a5b;background:#edf7f1}
 .doc .shh .chk{display:block;font-size:11px;margin-top:2px;color:#33434b;font-weight:400}
-.doc .cols2{column-count:2;column-gap:14px;margin:0 0 6px}.doc .cols2 div{break-inside:avoid;padding:2px 0;border-bottom:1px dotted #c9d3d7;display:flex;gap:6px}.doc .cols2 b{min-width:0;flex:1}.doc .cols2 .cd{color:#5c6b72;font-size:11px}
+.doc .cols2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:18px;margin:0 0 6px}.doc .cols2>div{break-inside:avoid;page-break-inside:avoid;padding:3px 0;border-bottom:1px dotted #c9d3d7;display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:8px;row-gap:1px;align-items:baseline}.doc .cols2>div>b{min-width:0;overflow-wrap:anywhere}.doc .cols2 .cd{color:#5c6b72;font-size:11px;white-space:nowrap;text-align:end}.doc .cols2>div>span:last-child{grid-column:1/-1;padding-inline-start:10px;font-size:12.5px;line-height:1.35;overflow-wrap:anywhere;word-break:break-word}@media (max-width:640px){.doc .cols2{grid-template-columns:minmax(0,1fr)}}
 .doc .lbl{font-size:11px;font-weight:600;color:#5c6b72;margin:8px 0 2px}
 .doc .pos td{font-size:13px;font-weight:600;text-align:center}.doc .pos th{text-align:center}
 .doc .chips{display:flex;flex-wrap:wrap;gap:4px;margin:2px 0 6px}.doc .chips span{border:1px solid #c9d3d7;border-radius:10px;padding:1px 8px;font-size:10.5px;color:#33434b}
 .doc [dir=rtl]{font-family:'Tajawal','Rubik',Arial,sans-serif}
+@media (max-width:640px){.doc{padding:12px 10px}.doc .hd{flex-direction:column;align-items:flex-start;gap:6px}.doc .hd .t{text-align:start}.doc .hd h1{font-size:17px}.doc table{font-size:12px}.doc th,.doc td{padding:4px 5px!important;overflow-wrap:break-word;hyphens:auto}.doc table:has(th:nth-child(5)){display:block;overflow-x:auto;-webkit-overflow-scrolling:touch}.doc table:has(th:nth-child(5)) th,.doc table:has(th:nth-child(5)) td{min-width:72px}.doc .pos td,.doc .pos th{min-width:0!important}.doc .shh{font-size:12.5px}.doc .chips span{font-size:11px}}
 @media print{.doc{padding:0;max-width:none}.doc h2{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
 @page{size:A4;margin:12mm}`;
 
