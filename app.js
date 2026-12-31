@@ -1286,7 +1286,7 @@ function formDlg(title, fields, onSave) {
 /* ---------- xlsx ---------- */
 let xlsxP;
 const loadXLSX = () => xlsxP = xlsxP || loadLib('xlsx.full.min.js', 'https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js', 'XLSX', 'Could not load the Excel reader');
-async function readSheetFile(file) { const X = await loadXLSX(); const wb = X.read(await file.arrayBuffer(), { cellDates: true }); return { X, wb }; }
+async function readSheetFile(file, csvText) { const X = await loadXLSX(); const wb = csvText && /\.csv$/i.test(file.name || '') ? X.read(await file.text(), { type: 'string', raw: true }) : X.read(await file.arrayBuffer(), { cellDates: true }); return { X, wb }; }
 const cellDate = v => v instanceof Date ? `${v.getFullYear()}-${pad(v.getMonth() + 1)}-${pad(v.getDate())}` : null;
 
 function parseRoster(X, wb, func) {
@@ -1539,14 +1539,14 @@ document.addEventListener('change', async ev => {
     } catch (e) { toast(e.message); } t.value = '';
   }
   if (t.id === 'dfsFile' && t.files[0]) {
-    try { const { X, wb } = await readSheetFile(t.files[0]); const r = parseDFS(X, wb); if (!r.flights.length) throw new Error('No departures found in this file. Use the airport DFS export (FLIGHT SCHEDULE Operationwise) saved as .xlsx, or a sheet with airline, flight number and STD columns. See "How to upload" on this page.');
-      if ((r.dates || []).length > 1) { /* one file covering several days: each day goes to its own date */
+    try { const { X, wb } = await readSheetFile(t.files[0], true); const r = parseDFS(X, wb); if (!r.flights.length) throw new Error('No departures found in this file. Use the airport DFS export (FLIGHT SCHEDULE Operationwise) saved as .xlsx, or a sheet with airline, flight number and STD columns. See "How to upload" on this page.');
+      if ((r.dates || []).length > 1 || r.fmt === 'fmr') { /* one file covering several days: each day goes to its own date */
         const base = r.fileDate || S.date, days = {}, fname = t.files[0].name; const put = (f, k) => { const dt = f.dt || base; (days[dt] = days[dt] || { flights: [], arr: [] })[k].push(f); };
         r.flights.forEach(f => put(f, 'flights')); (r.arr || []).forEach(f => put(f, 'arr'));
         const D = Object.keys(days).sort(), old = {}; for (const d of D) old[d] = await Store.getOnce('dfs/' + d);
         const keep = d => old[d] && (old[d].flights || []).length > days[d].flights.length && d !== S.date; const M = {}; for (const d of D) M[d] = await dfsMerge(d, old[d], days[d]);
-        openDlg(`<h3 style="margin:0">This DFS covers ${D.length} days</h3><p>Each day is saved to its own date, whichever date you are on now:</p>${D.map(d => `<div class="ev"><div style="flex:1"><b>${esc(dLabel(d))}</b> · ${days[d].flights.length} departures, ${days[d].arr.length} arrivals</div>${keep(d) ? `<span class="tag am">kept: the DFS already loaded has more flights (${old[d].flights.length})</span>` : old[d] ? '<span class="tag">replaces the loaded DFS</span>' : '<span class="tag ok">new</span>'}</div>`).join('')}${D.filter(d => !keep(d)).map(d => dfsSumTxt(M[d].sum)).join('')}<p class="mut sm">The night shift reads its flights after 0000z from the next day automatically. Allocations on flights still in the list are kept.</p><div class="f"><label for="dfsBy">Uploaded by</label><input id="dfsBy" value="${esc(me() || (SESSION && SESSION.name) || '')}"></div><div class="row" style="justify-content:flex-end"><button type="button" class="ghost" id="dCancel">Cancel</button><button class="p">Load ${D.filter(d => !keep(d)).length} day(s)</button></div>`,
-          async () => { const by = $('#dfsBy').value.trim(); for (const d of D) { if (keep(d)) continue; await Store.set('dfs/' + d, { date: d, flights: M[d].flights, arr: M[d].arr, removed: M[d].removed, file: fname, by, at: nowStamp() }); } toast('DFS loaded for ' + D.filter(d => !keep(d)).map(dLabel).join(' and ')); });
+        openDlg(`<h3 style="margin:0">This DFS covers ${D.length} days</h3><p>Each day is saved to its own date, whichever date you are on now:</p>${D.map(d => `<div class="ev"><div style="flex:1"><b>${esc(dLabel(d))}</b> · ${days[d].flights.length} departures, ${days[d].arr.length} arrivals</div>${old[d] ? `<span class="tag">already loaded: ${(old[d].flights || []).length} departures${(old[d].arr || []).length ? `, ${old[d].arr.length} arrivals` : ''}</span>` : '<span class="tag ok">new</span>'}</div>`).join('')}<label class="ck" style="margin:8px 0"><input type="checkbox" id="dfsKeep" checked> Keep flights already loaded that are not in this file (add and update only)</label><p class="mut sm" style="margin-top:0">Flights in the file are added, or updated with the new time and details. Untick to replace each day with the file (a day whose loaded DFS has more departures is then left as it is).</p><p class="mut sm">The night shift reads its flights after 0000z from the next day automatically. Allocations on flights still in the list are kept.</p><div class="f"><label for="dfsBy">Uploaded by</label><input id="dfsBy" value="${esc(me() || (SESSION && SESSION.name) || '')}"></div><div class="row" style="justify-content:flex-end"><button type="button" class="ghost" id="dCancel">Cancel</button><button class="p">Load ${D.length} day(s)</button></div>`,
+          async () => { const by = $('#dfsBy').value.trim(), un = $('#dfsKeep').checked, done = []; for (const d of D) { if (!un && keep(d)) continue; const X2 = un ? await dfsUnion(d, old[d], days[d]) : M[d]; await Store.set('dfs/' + d, { date: d, flights: X2.flights, arr: X2.arr, removed: X2.removed || [], file: fname, by, at: nowStamp() }); done.push(d); } toast('DFS loaded for ' + done.map(dLabel).join(', ')); });
         t.value = ''; return;
       }
       const fn1 = t.files[0].name, M1 = await dfsMerge(S.date, S.dfs ? (({ _id, ...x }) => x)(S.dfs) : null, r);
@@ -4248,6 +4248,44 @@ Object.assign(AR, { 'Email · Outlook web': 'بريد · أوتلوك ويب', '
   };
   if (vNow) { setInterval(vCheck, 120000); document.addEventListener('visibilitychange', () => { if (!document.hidden) vCheck(); }); }
 }
+/* FMR export (FS-FMR-DATES...csv / xlsx): one row per rotation with AirlineCode, Arrival/DepartureFlightNumber, STA/STD (UTC) and SDA (date).
+   Each flight goes to its own date: arrival = SDA, departure = SDA, or the next day when STD is earlier than STA (crosses 0000z).
+   Rows with no date (1/1/0001) are departures of the first day in the file. Cancelled (CXD) legs are left out. */
+function parseFmr(rows) {
+  const hi = rows.slice(0, 15).findIndex(r => r && r.some(c => String(c || '').trim() === 'AirlineCode') && r.some(c => /^DepartureFlightNumber$/.test(String(c || '').trim())));
+  if (hi < 0) return null;
+  const H = rows[hi].map(c => String(c || '').trim()), c = n => H.indexOf(n);
+  const C = { al: c('AirlineCode'), an: c('ArrivalFlightNumber'), dn: c('DepartureFlightNumber'), reg: c('DAircraftRegistration'), ac: c('AircraftType'), org: c('Origin1'), sta: c('STA'), dest: c('Destination1'), std: c('STD'), sda: c('SDA'), typ: c('OperationType1'), ast: c('ArrivalStatus'), dst: c('DepartureStatus') };
+  if (C.al < 0 || C.std < 0 || C.sda < 0) return null;
+  const s = v => v == null ? '' : String(v).trim();
+  const toT = v => { if (v == null || v === '') return null; if (v instanceof Date) return v.getHours() * 100 + v.getMinutes(); if (typeof v === 'number') { const m = Math.round((v % 1) * 1440); return Math.floor(m / 60) * 100 + m % 60; } const m = s(v).match(/^(\d{1,2}):(\d{2})/); return m ? +m[1] * 100 + +m[2] : null; };
+  const toD = v => { if (v instanceof Date) return v.getFullYear() > 1900 ? `${v.getFullYear()}-${pad(v.getMonth() + 1)}-${pad(v.getDate())}` : ''; if (typeof v === 'number' && v > 30000) { const d = new Date(Math.round((v - 25569) * 864e5)); return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`; } const m = s(v).match(/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})\b/); if (!m) return ''; const y = m[3].length === 2 ? 2000 + +m[3] : +m[3]; return y > 1900 ? `${y}-${pad(+m[1])}-${pad(+m[2])}` : ''; };
+  const next = d => { const x = new Date(d + 'T12:00:00Z'); x.setUTCDate(x.getUTCDate() + 1); return x.toISOString().slice(0, 10); };
+  const body = rows.slice(hi + 1).filter(r => r && /^[A-Z0-9]{2}$/.test(s(r[C.al])));
+  const dates = [...new Set(body.map(r => toD(r[C.sda])).filter(Boolean))].sort(); if (!dates.length) return null;
+  const out = [], arr = [], seen = new Set();
+  body.forEach(r => {
+    const al = s(r[C.al]), day = toD(r[C.sda]) || dates[0], um = /^UMR/i.test(s(r[C.typ])), reg = s(r[C.reg]).replace(/-/g, ''), ac = s(r[C.ac]);
+    const sta = toT(r[C.sta]), std = toT(r[C.std]), an = s(r[C.an]), dn = s(r[C.dn]);
+    if (an && sta != null && !/CXD/i.test(s(r[C.ast])) && toD(r[C.sda])) { const k = 'A' + al + an + '@' + sta + '#' + day; if (!seen.has(k)) { seen.add(k); arr.push({ al, no: an, std: sta, d: 0, type: um ? 'UMRAH' : 'SKD', reg, ac, arr: 1, org: s(r[C.org]), dt: day }); } }
+    if (dn && std != null && !/CXD|---/.test(s(r[C.dst]))) { const dd = toD(r[C.sda]) && sta != null && an && std < sta ? next(day) : day, k = 'D' + al + dn + '@' + std + '#' + dd; if (!seen.has(k)) { seen.add(k); out.push({ al, no: dn, std, d: 0, type: um ? 'UMRAH' : 'SKD', reg, ac, dest: s(r[C.dest]), dt: dd }); } }
+  });
+  const all = [...new Set([...out, ...arr].map(f => f.dt))].sort();
+  const res = out; res.arr = arr; res.dates = all; res.fileDate = dates[0]; return res;
+}
+{ const _p = parseDFS; parseDFS = function (X, wb) {
+  for (const name of wb.SheetNames) { const rows = X.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: false, defval: null }); const f = parseFmr(rows); if (f && (f.length || f.arr.length)) return { flights: f, arr: f.arr, sheet: name, fmt: 'fmr', fileDate: f.fileDate, dates: f.dates }; }
+  return _p(X, wb);
+}; }
+/* add-and-update merge: flights in the file are added or updated; flights already loaded that the file does not list stay */
+async function dfsUnion(date, old, nw) {
+  const M = await dfsMerge(date, old, nw); if (!old) return M;
+  const id = f => `${f.al}${f.no}${f.arr ? 'A' : ''}${f.d ? '+' : ''}`, rm = new Set(M.removed || []);
+  const add = (cur, O = []) => { const have = new Set(cur.map(id)), x = cur.slice(); O.forEach(o => { if (!have.has(id(o)) && !rm.has(fKey(o))) { x.push(o.nf ? (({ nf, ...y }) => y)(o) : o); M.sum.held = (M.sum.held || 0) + 1; } }); return x.sort(fSort); };
+  const keepNf = L => L.map(f => f.nf ? (({ nf, ...y }) => y)(f) : f);
+  return { ...M, flights: add(keepNf(M.flights), old.flights), arr: add(keepNf(M.arr), old.arr || []) };
+}
+Object.assign(AR, { 'Keep flights already loaded that are not in this file (add and update only)': 'الإبقاء على الرحلات المحمّلة غير الموجودة في هذا الملف (إضافة وتحديث فقط)' });
 /* ---------- routing & boot ---------- */
 const route = () => { let h = location.hash.slice(1); h = ALIAS[h] || h; view = VIEWS[h] ? h : 'shift'; render(); };
 window.addEventListener('hashchange', route);
