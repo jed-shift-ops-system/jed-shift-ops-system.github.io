@@ -371,7 +371,7 @@ function subscribe() {
   Store.watchQuery('changelog', 'month', m, d => { S.clog = d; if (view === 'log') render(); });
   Store.watchDoc('settings/main', d => { S.set = { ...DEF_SET, ...(d || {}), win: { ...DEF_SET.win, ...((d || {}).win || {}) }, to: { ...DEF_SET.to, ...((d || {}).to || {}) } }; render(); });
   Store.watchQuery('roster', 'month', m, docs => {
-    S.roster = { LC: [], FIC: [], DM: [] };
+    S.roster = { LC: [], FIC: [], DM: [] }; S.rmeta = {};
     docs.sort((a, b) => a.part - b.part).forEach(d => { if (d.func === 'TRC') return; (S.roster[d.func] = S.roster[d.func] || []).push(...d.staff.filter(x => !EXCL.has(String(x.id)) && (d.func === 'DM' || !exclGroup(x.group)))); S.rmeta[d.func] = d; S.rmeta[d.func + 'm'] = d.month; });
     buildShort(); render();
   });
@@ -1525,17 +1525,17 @@ document.addEventListener('change', async ev => {
   if (a === 'dir') { const cur = S.dir[t.dataset.id] || { id: t.dataset.id, kind: 'staff' }; const n = { ...cur, [t.dataset.f]: t.value.trim() }; S.dir[t.dataset.id] = n; await Store.set('dir/' + t.dataset.id, n); buildShort(); toast('Saved'); }
   if (a === 'aun') { auditDraft.items[t.dataset.k] = { ...(auditDraft.items[t.dataset.k] || {}), n: t.value }; }
   if (t.id === 'trnFile' && t.files[0]) {
-    try { const { X, wb } = await readSheetFile(t.files[0]); const r = parseTraining(X, wb); const n = Object.keys(r.staff).length; if (!n) throw new Error('No LICENSE RECORD / STAFF FAMILIARITY rows with PRN found');
+    try { const { X, wb } = await readSheetFile(t.files[0]); const r = parseTraining(X, wb), trnName = t.files[0].name; const n = Object.keys(r.staff).length; if (!n) throw new Error('No LICENSE RECORD / STAFF FAMILIARITY rows with PRN found');
       openDlg(`<h3 style="margin:0">Replace the LC training record?</h3><p>${n} staff found: licences for ${esc(r.cols.join(', '))}; familiarity for ${r.famCols.length} airlines.</p><div class="row" style="justify-content:flex-end"><button type="button" class="ghost" id="dCancel">Cancel</button><button class="p">Load record</button></div>`,
-        async () => { await Store.set('training/lc', { ...r, file: t.files[0].name, at: nowStamp() }); toast('Training record loaded'); });
+        async () => { await Store.set('training/lc', { ...r, file: trnName, at: nowStamp() }); toast('Training record loaded'); });
     } catch (e) { toast(e.message); } t.value = '';
   }
   if ((t.id === 'rFile' || t.id === 'dmFile') && t.files[0]) {
     const RF = t.id === 'dmFile' ? 'DM' : S.func, RN = RF === 'DM' ? 'duty manager' : FUNCS[RF].name;
     try { const { X, wb } = await readSheetFile(t.files[0]); const r = parseRoster(X, wb, RF); if (!r) throw new Error('No staff rows with PRN and daily codes found');
-      const m = r.month || month();
+      const m = r.month || month(), rfName = t.files[0].name;
       openDlg(`<h3 style="margin:0">Load ${esc(RN)} roster?</h3><p>${r.staff.length} staff found on sheet <b>${esc(r.sheet)}</b> for <b>${esc(m)}</b>. This replaces the current ${esc(RN)} roster for that month. Duty changes already logged stay on top of it.</p><p class="mut sm">First rows: ${r.staff.slice(0, 4).map(s => esc(s.name) + ' ' + esc(s.codes.slice(0, 5).join(' '))).join(' · ')}</p><div class="row" style="justify-content:flex-end"><button type="button" class="ghost" id="dCancel">Cancel</button><button class="p">Load roster</button></div>`,
-        async () => { const old = Object.keys(S.rmeta).length; for (let p = 0, i = 0; i < r.staff.length || p === 0; i += 60, p++) await Store.set(`roster/${m}-${RF}-${p}`, { month: m, func: RF, part: p, staff: r.staff.slice(i, i + 60), file: t.files[0].name, at: nowStamp() }); for (let p = Math.ceil(r.staff.length / 60); p < 8; p++) await Store.del(`roster/${m}-${RF}-${p}`); toast('Roster loaded'); });
+        async () => { const old = Object.keys(S.rmeta).length; for (let p = 0, i = 0; i < r.staff.length || p === 0; i += 60, p++) await Store.set(`roster/${m}-${RF}-${p}`, { month: m, func: RF, part: p, staff: r.staff.slice(i, i + 60), file: rfName, at: nowStamp() }); for (let p = Math.ceil(r.staff.length / 60); p < 8; p++) await Store.del(`roster/${m}-${RF}-${p}`); toast('Roster loaded'); });
     } catch (e) { toast(e.message); } t.value = '';
   }
   if (t.id === 'dfsFile' && t.files[0]) {
