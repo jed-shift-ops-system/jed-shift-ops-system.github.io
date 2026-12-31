@@ -1173,16 +1173,17 @@ function vAudit() {
 /* Flights: DFS + LC allocation */
 function dfsCard() {
   const fl = ((S.dfs && S.dfs.flights) || []);
-  return `<div class="card" style="margin-top:16px"><h2>Daily flight schedule (DFS) · ${esc(dLabel(S.date))}<span class="r"><label class="sm" style="display:inline-flex"><input type="file" id="dfsFile" accept=".xlsx,.xls,.csv" hidden><span style="background:var(--pet);color:#fff;border-radius:8px;padding:9px 14px;cursor:pointer">${S.dfs ? 'Replace DFS' : 'Upload DFS'}</span></label><button class="sm ghost" data-act="addFlt">Add flight</button></span></h2>
+  return `<div class="card" style="margin-top:16px"><h2>Daily flight schedule (DFS) · ${esc(dLabel(S.date))}<span class="r"><label class="sm" style="display:inline-flex"><input type="file" id="dfsFile" accept=".xlsx,.xls,.csv" hidden><span style="background:var(--pet);color:#fff;border-radius:8px;padding:9px 14px;cursor:pointer">Upload DFS</span></label><button class="sm ghost" data-act="addFlt">Add flight</button></span></h2>
     <p class="mut sm" style="margin:0 0 8px">${S.dfs ? `${fl.length} departures · ${fl.filter(x => x.type === 'UMRAH').length} Umrah${(S.dfs.arr || []).length ? ` · ${S.dfs.arr.length} arrivals` : ''} · uploaded ${esc(S.dfs.at || '')} by ${esc(S.dfs.by || '-')} ${S.dfs.file ? '· ' + esc(S.dfs.file) : ''}` : 'Not uploaded yet. The FIC or LC supervisor uploads the daily DFS export (.xlsx or .csv with airline, flight number and STD).'} STD is UTC.</p>
+    <p class="sm" style="margin:0 0 8px;background:#eef6f8;border-radius:6px;padding:6px 10px"><b>Accepted files:</b> airport DFS export <i>FLIGHT SCHEDULE (Operationwise)</i> .xlsx · FMR export <i>FS-FMR-DATES…</i> .csv or .xlsx · any sheet with airline, flight number and STD. One file can cover one day, a week or a full month: each flight goes to its own date, whatever date is selected. Uploading adds new flights and updates changed ones; nothing already loaded is removed.</p>
     <details ${S.dfs ? '' : 'open'} style="margin:0 0 10px"><summary><b>How to upload the DFS</b></summary><ol class="sm" style="margin:6px 0 0;padding-inline-start:20px;line-height:1.6">
-      <li>Set the <b>date</b> at the top of the page to the day of the schedule.</li>
+      <li>The date at the top does not matter for files with dates: each flight is saved to its own day. Only a file without any dates goes to the date selected at the top.</li>
       <li>Export the day's schedule from the airport system: <b>FLIGHT SCHEDULE (Operationwise)</b>, station JED, Saudia/Foreign Airlines, the whole day.</li>
       <li>Save it as <b>Excel (.xlsx)</b>, for example <i>OAL SKD 22DEC.xlsx</i>. Don't edit or re-sort it. A file with your own columns also works if it has airline code, flight number and STD (HH:MM) on each row.</li>
-      <li>Press <b>${S.dfs ? 'Replace DFS' : 'Upload DFS'}</b>, pick the file, check the count and the date shown, then press <b>Load DFS</b>.</li>
+      <li>Press <b>Upload DFS</b> and pick the file. It is saved at once, and a summary shows what was added and updated on each day, or what is wrong with the file.</li>
       <li>Both sides are read: <b>departures</b> (STD, destination) and <b>arrivals</b> (STA, origin), with registration and aircraft type. Flights with "UMR" in the remarks are marked Umrah. Rows with no flight number or no time are skipped. All times are UTC.</li>
       <li>L.C. allocation lists the departures. All XY departures of a shift are one task, "XY flights"; use <b>XY group</b> to take a flight out and give it to someone on its own. Arrivals are added only when the supervisor ticks them under <b>Arrivals</b>.</li>
-      <li>Missing a flight? Use <b>Add flight</b>. Uploading again replaces the list but keeps allocations of flights that are still in it.</li></ol></details>
+      <li>Missing a flight? Use <b>Add flight</b>. Uploading again adds and updates flights; flights already loaded stay, with their allocations. Cancelled flights: set the status CANX.</li></ol></details>
     ${fl.length ? `<details><summary>Show all ${fl.length} departures</summary><div class="scroll" style="max-height:340px"><table class="stack"><thead><tr><th>STD UTC</th><th>Flight</th><th>Type</th><th>Dest</th><th>Shift</th><th></th></tr></thead><tbody>${fl.slice().sort((a, b) => (a.d || 0) - (b.d || 0) || a.std - b.std).map(x => `<tr><td>${hhmm(x.std)}${x.d ? ' +1' : ''}</td><td>${esc(fName(x))}</td><td>${x.type === 'UMRAH' ? '<span class="tag um">Umrah</span>' : '<span class="tag">SKD</span>'}</td><td>${esc(x.dest || '')}</td><td>${['A', 'B', 'C'].filter(s => inWindow(x, s)).join('') || '-'}</td><td><button class="sm ghost" data-act="delFlt" data-k="${esc(fKey(x))}">Remove</button></td></tr>`).join('')}</tbody></table></div></details>` : ''}
     ${(S.dfs && S.dfs.arr || []).length ? `<details><summary>Show all ${S.dfs.arr.length} arrivals</summary><div class="scroll" style="max-height:340px"><table class="stack"><thead><tr><th>STA UTC</th><th>Flight</th><th>Type</th><th>From</th><th>Reg</th><th>Shift</th></tr></thead><tbody>${S.dfs.arr.slice().sort(fSort).map(x => `<tr><td>${hhmm(x.std)}</td><td>${esc(x.al + x.no)}</td><td>${x.type === 'UMRAH' ? '<span class="tag um">Umrah</span>' : '<span class="tag">SKD</span>'}</td><td>${esc(x.org || '')}</td><td>${esc(x.reg || '')} ${esc(x.ac || '')}</td><td>${['A', 'B', 'C'].filter(s => inWindow(x, s)).join('') || '-'}</td></tr>`).join('')}</tbody></table></div></details>` : ''}</div>`;
 }
@@ -1538,22 +1539,7 @@ document.addEventListener('change', async ev => {
         async () => { const old = Object.keys(S.rmeta).length; for (let p = 0, i = 0; i < r.staff.length || p === 0; i += 60, p++) await Store.set(`roster/${m}-${RF}-${p}`, { month: m, func: RF, part: p, staff: r.staff.slice(i, i + 60), file: rfName, at: nowStamp() }); for (let p = Math.ceil(r.staff.length / 60); p < 8; p++) await Store.del(`roster/${m}-${RF}-${p}`); toast('Roster loaded'); });
     } catch (e) { toast(e.message); } t.value = '';
   }
-  if (t.id === 'dfsFile' && t.files[0]) {
-    try { const { X, wb } = await readSheetFile(t.files[0], true); const r = parseDFS(X, wb); if (!r.flights.length) throw new Error('No departures found in this file. Use the airport DFS export (FLIGHT SCHEDULE Operationwise) saved as .xlsx, or a sheet with airline, flight number and STD columns. See "How to upload" on this page.');
-      if ((r.dates || []).length > 1 || r.fmt === 'fmr') { /* one file covering several days: each day goes to its own date */
-        const base = r.fileDate || S.date, days = {}, fname = t.files[0].name; const put = (f, k) => { const dt = f.dt || base; (days[dt] = days[dt] || { flights: [], arr: [] })[k].push(f); };
-        r.flights.forEach(f => put(f, 'flights')); (r.arr || []).forEach(f => put(f, 'arr'));
-        const D = Object.keys(days).sort(), old = {}; for (const d of D) old[d] = await Store.getOnce('dfs/' + d);
-        const keep = d => old[d] && (old[d].flights || []).length > days[d].flights.length && d !== S.date; const M = {}; for (const d of D) M[d] = await dfsMerge(d, old[d], days[d]);
-        openDlg(`<h3 style="margin:0">This DFS covers ${D.length} days</h3><p>Each day is saved to its own date, whichever date you are on now:</p>${D.map(d => `<div class="ev"><div style="flex:1"><b>${esc(dLabel(d))}</b> · ${days[d].flights.length} departures, ${days[d].arr.length} arrivals</div>${old[d] ? `<span class="tag">already loaded: ${(old[d].flights || []).length} departures${(old[d].arr || []).length ? `, ${old[d].arr.length} arrivals` : ''}</span>` : '<span class="tag ok">new</span>'}</div>`).join('')}<label class="ck" style="margin:8px 0"><input type="checkbox" id="dfsKeep" checked> Keep flights already loaded that are not in this file (add and update only)</label><p class="mut sm" style="margin-top:0">Flights in the file are added, or updated with the new time and details. Untick to replace each day with the file (a day whose loaded DFS has more departures is then left as it is).</p><p class="mut sm">The night shift reads its flights after 0000z from the next day automatically. Allocations on flights still in the list are kept.</p><div class="f"><label for="dfsBy">Uploaded by</label><input id="dfsBy" value="${esc(me() || (SESSION && SESSION.name) || '')}"></div><div class="row" style="justify-content:flex-end"><button type="button" class="ghost" id="dCancel">Cancel</button><button class="p">Load ${D.length} day(s)</button></div>`,
-          async () => { const by = $('#dfsBy').value.trim(), un = $('#dfsKeep').checked, done = []; for (const d of D) { if (!un && keep(d)) continue; const X2 = un ? await dfsUnion(d, old[d], days[d]) : M[d]; await Store.set('dfs/' + d, { date: d, flights: X2.flights, arr: X2.arr, removed: X2.removed || [], file: fname, by, at: nowStamp() }); done.push(d); } toast('DFS loaded for ' + done.map(dLabel).join(', ')); });
-        t.value = ''; return;
-      }
-      const fn1 = t.files[0].name, M1 = await dfsMerge(S.date, S.dfs ? (({ _id, ...x }) => x)(S.dfs) : null, r);
-      openDlg(`<h3 style="margin:0">Load DFS for ${esc(dLabel(S.date))}?</h3>${dfsSumTxt(M1.sum)}${r.fileDate && r.fileDate !== S.date ? `<p class="warnt"><b>Check the date:</b> this file is for ${esc(dLabel(r.fileDate))}, but you are loading it into ${esc(dLabel(S.date))}. Cancel and change the date at the top if this is wrong.</p>` : ''}<p>${r.flights.length} departures found (${r.flights.filter(f => f.type === 'UMRAH').length} Umrah)${r.arr && r.arr.length ? ` and ${r.arr.length} arrivals` : ''}.${r.fmt === 'ops' ? ' Read from the airport DFS export.' : ''} This replaces the DFS for this date. Allocations on flights that are still in the list are kept.</p><div class="f"><label for="dfsBy">Uploaded by</label><input id="dfsBy" required value="${esc(localStorage.getItem('sgs-me') || '')}"></div><div class="row" style="justify-content:flex-end"><button type="button" class="ghost" id="dCancel">Cancel</button><button class="p">Load DFS</button></div>`,
-        async () => { await Store.set('dfs/' + S.date, { date: S.date, flights: M1.flights, arr: M1.arr, removed: M1.removed, file: fn1, by: $('#dfsBy').value.trim(), at: nowStamp() }); toast('DFS loaded'); });
-    } catch (e) { toast(e.message); } t.value = '';
-  }
+  if (t.id === 'dfsFile' && t.files[0]) { await dfsUpload(t.files[0]); t.value = ''; }
 });
 document.addEventListener('input', ev => { const t = ev.target; if (t.id === 'lu') { const w = $('#lwW'); if (w) w.hidden = t.value.trim().toLowerCase() !== 'admin'; return; } if (t.id === 'clogQ') { clogQ = t.value; clearTimeout(textT); textT = setTimeout(() => { const p = t.selectionStart; render(); requestAnimationFrame(() => { const q = $('#clogQ'); if (q) { q.focus(); q.setSelectionRange(p, p); } }); }, 350); return; } if (t.id === 'tq') { tq = t.value; clearTimeout(textT); textT = setTimeout(() => { focusId = 'tq'; t.blur(); render(); }, 350); } if (t.id === 'rq') { rq = t.value; clearTimeout(textT); textT = setTimeout(() => { focusId = 'rq'; t.blur(); render(); }, 350); } });
 document.addEventListener('submit', async ev => {
@@ -4279,13 +4265,45 @@ function parseFmr(rows) {
 }; }
 /* add-and-update merge: flights in the file are added or updated; flights already loaded that the file does not list stay */
 async function dfsUnion(date, old, nw) {
-  const M = await dfsMerge(date, old, nw); if (!old) return M;
-  const id = f => `${f.al}${f.no}${f.arr ? 'A' : ''}${f.d ? '+' : ''}`, rm = new Set(M.removed || []);
-  const add = (cur, O = []) => { const have = new Set(cur.map(id)), x = cur.slice(); O.forEach(o => { if (!have.has(id(o)) && !rm.has(fKey(o))) { x.push(o.nf ? (({ nf, ...y }) => y)(o) : o); M.sum.held = (M.sum.held || 0) + 1; } }); return x.sort(fSort); };
-  const keepNf = L => L.map(f => f.nf ? (({ nf, ...y }) => y)(f) : f);
-  return { ...M, flights: add(keepNf(M.flights), old.flights), arr: add(keepNf(M.arr), old.arr || []) };
+  const id = f => `${f.al}${f.no}${f.arr ? 'A' : ''}${f.d ? '+' : ''}`, cnt = { added: 0, updated: 0, same: 0, kept: 0, addedA: 0, updatedA: 0 };
+  const diff = (o, f) => o.std !== f.std || (f.dest && o.dest !== f.dest) || (f.org && o.org !== f.org) || (f.reg && o.reg !== f.reg) || (f.ac && o.ac !== f.ac) || o.type !== f.type;
+  const tally = (O = [], N = [], A) => { const by = {}; O.forEach(o => (by[id(o)] = by[id(o)] || []).push(o)); const seen = new Set(N.map(id));
+    N.forEach(f => { const o = (by[id(f)] || [])[0]; if (!o) cnt[A ? 'addedA' : 'added']++; else if (diff(o, f)) cnt[A ? 'updatedA' : 'updated']++; else if (!A) cnt.same++; });
+    if (!A) cnt.kept = O.filter(o => !seen.has(id(o))).length; };
+  tally((old && old.flights) || [], nw.flights, 0); tally((old && old.arr) || [], nw.arr || [], 1);
+  const M = await dfsMerge(date, old, nw); if (!old) return { ...M, cnt };
+  const rm = new Set(M.removed || []), strip = f => f.nf ? (({ nf, ...y }) => y)(f) : f;
+  const add = (cur, O = []) => { const have = new Set(cur.map(id)), x = cur.map(strip); O.forEach(o => { if (!have.has(id(o)) && !rm.has(fKey(o))) x.push(strip(o)); }); return x.sort(fSort); };
+  return { ...M, flights: add(M.flights, old.flights), arr: add(M.arr, old.arr || []), cnt };
 }
-Object.assign(AR, { 'Keep flights already loaded that are not in this file (add and update only)': 'الإبقاء على الرحلات المحمّلة غير الموجودة في هذا الملف (إضافة وتحديث فقط)' });
+const DFS_FORMATS = 'Accepted files: the airport DFS export "FLIGHT SCHEDULE (Operationwise)" saved as .xlsx; the FMR export "FS-FMR-DATES…" as .csv or .xlsx; or any sheet with airline code, flight number and STD (HH:MM) on each row.';
+/* one button: read, save each day, then report */
+async function dfsUpload(file) {
+  const fname = file.name, by = (typeof me === 'function' && me()) || (SESSION && SESSION.name) || localStorage.getItem('sgs-me') || '';
+  const fail = (what, todo) => openDlg(`<h3 style="margin:0">DFS not loaded</h3><p><b>${esc(fname)}</b>: ${esc(what)}</p>${todo ? `<p>${esc(todo)}</p>` : ''}<p class="mut sm">${esc(DFS_FORMATS)}</p><div class="row" style="justify-content:flex-end"><button class="p">OK</button></div>`, () => {});
+  toast('Reading ' + fname + ' …');
+  let r;
+  try { const { X, wb } = await readSheetFile(file, true); r = parseDFS(X, wb); }
+  catch (e) { return fail('the file could not be opened (' + (e.message || e) + ').', 'Save it again from the airport system as .xlsx or .csv and upload that file. Password-protected or damaged files cannot be read.'); }
+  if (!r || (!r.flights.length && !(r.arr || []).length)) return fail('no flights were found in it.', 'Check that it is the flight schedule export and that the rows have the airline code, flight number and time. Do not upload a PDF, a picture or an edited summary.');
+  const days = {}, noDate = !(r.dates || []).length && !r.fileDate;
+  const put = (f, k) => { const dt = f.dt || r.fileDate || S.date; (days[dt] = days[dt] || { flights: [], arr: [] })[k].push(f); };
+  r.flights.forEach(f => put(f, 'flights')); (r.arr || []).forEach(f => put(f, 'arr'));
+  const D = Object.keys(days).sort(), res = [], bad = [];
+  for (const d of D) {
+    try { const old = await Store.getOnce('dfs/' + d), U = await dfsUnion(d, old, days[d]);
+      await Store.set('dfs/' + d, { date: d, flights: U.flights, arr: U.arr, removed: U.removed || [], file: fname, by, at: nowStamp() }); res.push({ d, c: U.cnt, n: U.flights.length, na: U.arr.length, inFile: days[d].flights.length, inFileA: days[d].arr.length, isNew: !old }); }
+    catch (e) { bad.push(dLabel(d) + ': ' + (e.message || e)); }
+  }
+  const row = x => `<tr><td><b>${esc(dLabel(x.d))}</b>${x.isNew ? ' <span class="tag ok">new day</span>' : ''}</td><td>${x.inFile}${x.inFileA ? ' / ' + x.inFileA : ''}</td><td>${x.c.added}${x.c.addedA ? ' / ' + x.c.addedA : ''}</td><td>${x.c.updated}${x.c.updatedA ? ' / ' + x.c.updatedA : ''}</td><td>${x.c.kept}</td><td>${x.n}${x.na ? ' / ' + x.na : ''}</td></tr>`;
+  openDlg(`<h3 style="margin:0">${bad.length ? (res.length ? 'DFS partly loaded' : 'DFS not loaded') : 'DFS loaded'} · ${res.length} day(s)</h3><p class="sm mut" style="margin:4px 0 8px">${esc(fname)}${r.fmt === 'fmr' ? ' · read as FMR export' : r.fmt === 'ops' ? ' · read as airport DFS export' : ''}. Departures / arrivals.</p>
+    ${res.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Day</th><th>In file</th><th>Added</th><th>Updated</th><th>Kept (not in file)</th><th>Now loaded</th></tr></thead><tbody>${res.map(row).join('')}</tbody></table></div>` : ''}
+    ${noDate ? `<p class="warnt">This file has no dates, so all flights were saved to <b>${esc(dLabel(S.date))}</b>, the date selected at the top. If that is wrong, tell the admin.</p>` : ''}
+    ${bad.length ? `<p class="warnt"><b>Not saved:</b> ${bad.map(esc).join('<br>')}<br>Check the connection and upload the same file again; days already saved are not doubled.</p>` : ''}
+    <p class="mut sm">Flights already loaded stay, with their allocations. Times are UTC. A cancelled flight stays in the list: set its status to CANX.</p><div class="row" style="justify-content:flex-end"><button class="p">OK</button></div>`, () => {});
+  toast(bad.length ? 'DFS: some days not saved' : 'DFS loaded for ' + res.length + ' day(s)');
+}
+Object.assign(AR, { 'DFS loaded': 'تم تحميل جدول الرحلات', 'DFS not loaded': 'لم يتم تحميل جدول الرحلات', 'DFS partly loaded': 'تم تحميل جدول الرحلات جزئياً', 'Day': 'اليوم', 'In file': 'في الملف', 'Added': 'أُضيفت', 'Updated': 'حُدّثت', 'Kept (not in file)': 'أُبقيت (غير موجودة في الملف)', 'Now loaded': 'المحمّلة الآن', 'Upload DFS': 'رفع جدول الرحلات', 'new day': 'يوم جديد' });
 /* ---------- routing & boot ---------- */
 const route = () => { let h = location.hash.slice(1); h = ALIAS[h] || h; view = VIEWS[h] ? h : 'shift'; render(); };
 window.addEventListener('hashchange', route);
