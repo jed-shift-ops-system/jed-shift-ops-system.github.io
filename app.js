@@ -1473,7 +1473,11 @@ document.addEventListener('click', async ev => {
     toast('Making the picture…');
     try {
       const h2c = await loadLib('html2canvas.min.js', 'https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js', 'html2canvas', 'Could not load the picture maker');
-      const el = document.querySelector('.paper .doc'); const cv = await h2c(el, { scale: 2, backgroundColor: '#ffffff', useCORS: true });
+      const src = document.querySelector('.paper .doc'), box = document.createElement('div'); /* fixed phone-friendly width so text stays big when opened in WhatsApp */
+      box.className = 'paper'; box.style.cssText = 'position:fixed;left:-12000px;top:0;width:' + (exSel === 'lcAllocation' ? 620 : 794) + 'px;background:#fff;padding:0;margin:0;border:0;box-shadow:none;max-height:none;overflow:visible';
+      if (typeof DOCS !== 'undefined' && DOCS.CSS) { const st = document.createElement('style'); st.textContent = DOCS.CSS; box.appendChild(st); }
+      const el = src.cloneNode(true); el.style.maxWidth = 'none'; el.style.margin = '0'; if (exSel === 'lcAllocation') el.style.padding = '16px 14px'; box.appendChild(el); document.body.appendChild(box);
+      let cv; try { if (document.fonts && document.fonts.ready) await document.fonts.ready; cv = await h2c(el, { scale: 2, backgroundColor: '#ffffff', useCORS: true, windowWidth: 620 }); } finally { box.remove(); }
       const blob = await new Promise(r => cv.toBlob(r, 'image/png')); const name = lastDoc.file + '.png';
       const file = new File([blob], name, { type: 'image/png' });
       if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: lastDoc.title }); return; } catch (e) { if (e.name === 'AbortError') return; } }
