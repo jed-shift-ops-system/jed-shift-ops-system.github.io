@@ -4271,6 +4271,7 @@ async function dfsUnion(date, old, nw) {
     N.forEach(f => { const o = (by[id(f)] || [])[0]; if (!o) cnt[A ? 'addedA' : 'added']++; else if (diff(o, f)) cnt[A ? 'updatedA' : 'updated']++; else if (!A) cnt.same++; });
     if (!A) cnt.kept = O.filter(o => !seen.has(id(o))).length; };
   tally((old && old.flights) || [], nw.flights, 0); tally((old && old.arr) || [], nw.arr || [], 1);
+  if (old && (old.removed || []).length) { const inFile = new Set([...nw.flights, ...(nw.arr || [])].map(fKey)), was = old.removed.length; old = { ...old, removed: old.removed.filter(k => !inFile.has(k)) }; cnt.restored = was - old.removed.length; } /* a flight that is in the new file comes back even if it was deleted by hand before */
   const M = await dfsMerge(date, old, nw); if (!old) return { ...M, cnt };
   const rm = new Set(M.removed || []), strip = f => f.nf ? (({ nf, ...y }) => y)(f) : f;
   const add = (cur, O = []) => { const have = new Set(cur.map(id)), x = cur.map(strip); O.forEach(o => { if (!have.has(id(o)) && !rm.has(fKey(o))) x.push(strip(o)); }); return x.sort(fSort); };
@@ -4295,7 +4296,7 @@ async function dfsUpload(file) {
       await Store.set('dfs/' + d, { date: d, flights: U.flights, arr: U.arr, removed: U.removed || [], file: fname, by, at: nowStamp() }); res.push({ d, c: U.cnt, n: U.flights.length, na: U.arr.length, inFile: days[d].flights.length, inFileA: days[d].arr.length, isNew: !old }); }
     catch (e) { bad.push(dLabel(d) + ': ' + (e.message || e)); }
   }
-  const row = x => `<tr><td><b>${esc(dLabel(x.d))}</b>${x.isNew ? ' <span class="tag ok">new day</span>' : ''}</td><td>${x.inFile}${x.inFileA ? ' / ' + x.inFileA : ''}</td><td>${x.c.added}${x.c.addedA ? ' / ' + x.c.addedA : ''}</td><td>${x.c.updated}${x.c.updatedA ? ' / ' + x.c.updatedA : ''}</td><td>${x.c.kept}</td><td>${x.n}${x.na ? ' / ' + x.na : ''}</td></tr>`;
+  const row = x => `<tr><td><b>${esc(dLabel(x.d))}</b>${x.isNew ? ' <span class="tag ok">new day</span>' : ''}</td><td>${x.inFile}${x.inFileA ? ' / ' + x.inFileA : ''}</td><td>${x.c.added}${x.c.addedA ? ' / ' + x.c.addedA : ''}</td><td>${x.c.updated}${x.c.updatedA ? ' / ' + x.c.updatedA : ''}${x.c.restored ? `<br><span class="sm mut">${x.c.restored} deleted earlier, back from this file</span>` : ''}</td><td>${x.c.kept}</td><td>${x.n}${x.na ? ' / ' + x.na : ''}</td></tr>`;
   openDlg(`<h3 style="margin:0">${bad.length ? (res.length ? 'DFS partly loaded' : 'DFS not loaded') : 'DFS loaded'} · ${res.length} day(s)</h3><p class="sm mut" style="margin:4px 0 8px">${esc(fname)}${r.fmt === 'fmr' ? ' · read as FMR export' : r.fmt === 'ops' ? ' · read as airport DFS export' : ''}. Departures / arrivals.</p>
     ${res.length ? `<div class="scroll"><table class="stack"><thead><tr><th>Day</th><th>In file</th><th>Added</th><th>Updated</th><th>Kept (not in file)</th><th>Now loaded</th></tr></thead><tbody>${res.map(row).join('')}</tbody></table></div>` : ''}
     ${noDate ? `<p class="warnt">This file has no dates, so all flights were saved to <b>${esc(dLabel(S.date))}</b>, the date selected at the top. If that is wrong, tell the admin.</p>` : ''}
